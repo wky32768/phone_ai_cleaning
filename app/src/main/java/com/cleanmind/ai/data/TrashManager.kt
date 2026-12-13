@@ -110,7 +110,8 @@ class TrashManager(private val context: Context) {
 
     suspend fun executeCleanup(
         items: List<CleanupItem>,
-        moveToTrash: Boolean
+        moveToTrash: Boolean,
+        shizukuDelete: (suspend (String) -> Long)? = null
     ): CleanupExecutionResult = withContext(Dispatchers.IO) {
         val existingEntries = loadTrashEntries().toMutableList()
         var succeeded = 0
@@ -125,6 +126,20 @@ class TrashManager(private val context: Context) {
                 errors.add("安全拦截：禁止直接删除核心根目录 ${item.path}")
                 continue
             }
+
+            // Route restricted Android/data & Android/obb paths through Shizuku privileged service
+            if (com.cleanmind.ai.shizuku.ShizukuManager.isRestrictedAndroidPath(item.path)) {
+                val freed = shizukuDelete?.invoke(item.path) ?: -1L
+                if (freed >= 0L) {
+                    succeeded++
+                    freedBytes += if (freed > 0L) freed else item.sizeBytes
+                } else {
+                    failed++
+                    errors.add("删除 Android/data 项失败：${item.name}（请确认 Shizuku 已授权）")
+                }
+                continue
+            }
+
             val file = File(item.path)
             if (!file.exists()) {
                 succeeded++

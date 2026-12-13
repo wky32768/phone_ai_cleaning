@@ -91,6 +91,15 @@ data class ScanProgress(
     val stage: String = ""
 )
 
+data class SocialAppBucket(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val totalBytes: Long,
+    val fileCount: Int,
+    val files: List<FileNode>
+)
+
 data class ScanSnapshot(
     val rootPath: String,
     val overview: StorageOverview,
@@ -100,6 +109,7 @@ data class ScanSnapshot(
     val largeFiles: List<FileNode>,
     val duplicates: List<DuplicateGroup>,
     val junkCandidates: List<JunkCandidate>,
+    val socialBuckets: List<SocialAppBucket>,
     val screenshots: List<FileNode>,
     val largePhotos: List<FileNode>,
     val burstPhotos: List<FileNode>,

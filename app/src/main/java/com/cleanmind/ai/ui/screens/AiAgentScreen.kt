@@ -1,6 +1,8 @@
 package com.cleanmind.ai.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,25 +21,28 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AddTask
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.StopCircle
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,7 +56,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,14 +76,15 @@ private val QUICK_PROMPTS = listOf(
     "分析已安装 App 的数据和缓存占用，给出瘦身建议"
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AiAgentScreen(
     state: MainUiState,
     onSendPrompt: (String) -> Unit,
     onCancelTurn: () -> Unit,
     onClearHistory: () -> Unit,
+    onToggleProposedItem: (CleanupItem) -> Unit,
     onAddProposedItems: (List<CleanupItem>) -> Unit,
+    onJumpToQueue: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -100,7 +104,10 @@ fun AiAgentScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).clickable { onOpenSettings() }
+                ) {
                     Box(
                         modifier = Modifier
                             .size(8.dp)
@@ -110,9 +117,9 @@ fun AiAgentScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (state.aiConfig.isConfigured) {
-                            "模型：${state.aiConfig.modelName}"
+                            "当前模型：${state.aiConfig.modelName}（点击切换）"
                         } else {
-                            "尚未配置 AI API Key，点右侧配置"
+                            "尚未配置 AI，点此填 Key 并选择模型"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
@@ -153,13 +160,13 @@ fun AiAgentScreen(
                                 Text("AI 手机空间侦探", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             }
                             Text(
-                                "就像电脑上的 AI 助手一样，我会自主调用本机只读工具：逐层查看目录、扫描大文件、比对重复文件、检查 App 缓存，然后给你生成结构化「清理建议清单」——绝不会未经你确认直接删文件！",
+                                "就像电脑上的 AI 助手一样，我会自主查看手机目录、大文件、重复文件和 App 占用，再把清理建议发给你——点中哪项就标红哪项，最后统一确认一轮直接删除！",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (!state.aiConfig.isConfigured) {
                                 Button(onClick = onOpenSettings) {
-                                    Text("先去配置 AI 模型 API")
+                                    Text("先去配置 API Key 并选择模型")
                                 }
                             }
                         }
@@ -193,7 +200,10 @@ fun AiAgentScreen(
                     ChatBubbleCard(
                         message = msg,
                         rootPath = state.snapshot?.rootPath ?: "/storage/emulated/0",
-                        onAddProposedItems = onAddProposedItems
+                        queuedPaths = state.queuedPaths,
+                        onToggleProposedItem = onToggleProposedItem,
+                        onAddProposedItems = onAddProposedItems,
+                        onJumpToQueue = onJumpToQueue
                     )
                 }
 
@@ -263,7 +273,10 @@ fun AiAgentScreen(
 private fun ChatBubbleCard(
     message: ChatMessage,
     rootPath: String,
-    onAddProposedItems: (List<CleanupItem>) -> Unit
+    queuedPaths: Set<String>,
+    onToggleProposedItem: (CleanupItem) -> Unit,
+    onAddProposedItems: (List<CleanupItem>) -> Unit,
+    onJumpToQueue: () -> Unit
 ) {
     val isUser = message.role == ChatRole.USER
     Column(
@@ -313,17 +326,20 @@ private fun ChatBubbleCard(
                     }
                 }
 
-                // Message text
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                )
+                // Selectable message text so users can copy paths or advice
+                SelectionContainer {
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                    )
+                }
 
-                // Proposed cleanup plan card
+                // Proposed cleanup plan card with red mark toggle
                 if (message.proposedItems.isNotEmpty()) {
                     HorizontalDivider()
                     val totalSize = message.proposedItems.sumOf { it.sizeBytes }
+                    val markedCount = message.proposedItems.count { it.path in queuedPaths }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -331,12 +347,12 @@ private fun ChatBubbleCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "AI 清理建议 (${message.proposedItems.size} 项)",
+                                "AI 建议清理 (${message.proposedItems.size} 项 · 点击标红)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "预计释放 ${FormatUtils.formatBytes(totalSize)}",
+                                "可释放 ${FormatUtils.formatBytes(totalSize)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SafeGreen,
                                 fontWeight = FontWeight.Bold
@@ -344,8 +360,13 @@ private fun ChatBubbleCard(
                         }
 
                         message.proposedItems.forEach { item ->
+                            val isMarked = item.path in queuedPaths
                             Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleProposedItem(item) },
+                                color = if (isMarked) DangerRed.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = if (isMarked) BorderStroke(1.2.dp, DangerRed) else null,
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Row(
@@ -359,6 +380,7 @@ private fun ChatBubbleCard(
                                                 item.name,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontWeight = FontWeight.SemiBold,
+                                                color = if (isMarked) DangerRed else MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -376,20 +398,37 @@ private fun ChatBubbleCard(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
-                                    IconButton(onClick = { onAddProposedItems(listOf(item)) }) {
-                                        Icon(Icons.Default.AddTask, contentDescription = "加入清单", tint = MaterialTheme.colorScheme.primary)
-                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = if (isMarked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                        contentDescription = if (isMarked) "已标红待删" else "标红待删",
+                                        tint = if (isMarked) DangerRed else MaterialTheme.colorScheme.outline
+                                    )
                                 }
                             }
                         }
 
-                        FilledTonalButton(
-                            onClick = { onAddProposedItems(message.proposedItems) },
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.AddTask, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("一键全部加入清理清单（不立即删除）")
+                            OutlinedButton(
+                                onClick = { onAddProposedItems(message.proposedItems) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("全部标红待删")
+                            }
+                            if (markedCount > 0) {
+                                Button(
+                                    onClick = onJumpToQueue,
+                                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("去确认删除 ($markedCount)")
+                                }
+                            }
                         }
                     }
                 }

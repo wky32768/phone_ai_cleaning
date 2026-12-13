@@ -1,5 +1,7 @@
 package com.cleanmind.ai.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,32 +14,43 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.AddTask
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,6 +60,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,9 +71,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.cleanmind.ai.model.CleanupItem
 import com.cleanmind.ai.model.CleanupSource
 import com.cleanmind.ai.model.FileCategory
@@ -68,6 +89,7 @@ import com.cleanmind.ai.ui.theme.CautionAmber
 import com.cleanmind.ai.ui.theme.DangerRed
 import com.cleanmind.ai.ui.theme.SafeGreen
 import com.cleanmind.ai.util.FormatUtils
+import java.io.File
 
 @Composable
 fun DashboardScreen(
@@ -76,12 +98,37 @@ fun DashboardScreen(
     onStartScan: () -> Unit,
     onOpenSubView: (DashboardSubView) -> Unit,
     onBrowseDirectory: (String) -> Unit,
-    onNavigateUp: () -> Unit,
-    onAddNodeToQueue: (FileNode, RiskLevel, String, CleanupSource) -> Unit,
+    onNavigateUp: () -> Boolean,
+    onToggleNodeInQueue: (FileNode, RiskLevel, String, CleanupSource) -> Unit,
+    onToggleItemInQueue: (CleanupItem) -> Unit,
     onAddItemsToQueue: (List<CleanupItem>) -> Unit,
+    onPreviewFile: (FileNode) -> Unit,
     onJumpToAiAgent: () -> Unit,
+    onJumpToAppsAndAndroidData: () -> Unit,
+    onJumpToQueue: () -> Unit,
+    onOpenUpdateDownload: (String) -> Unit,
     onExportReport: () -> Unit
 ) {
+    var inlineImagePreview by remember { mutableStateOf<FileNode?>(null) }
+
+    fun handlePreview(node: FileNode) {
+        if (!node.isDirectory && node.category == FileCategory.IMAGE) {
+            inlineImagePreview = node
+        } else {
+            onPreviewFile(node)
+        }
+    }
+
+    BackHandler(enabled = state.dashboardSubView != DashboardSubView.OVERVIEW) {
+        if (state.dashboardSubView == DashboardSubView.FOLDER_TREE) {
+            if (!onNavigateUp()) {
+                onOpenSubView(DashboardSubView.OVERVIEW)
+            }
+        } else {
+            onOpenSubView(DashboardSubView.OVERVIEW)
+        }
+    }
+
     when (state.dashboardSubView) {
         DashboardSubView.OVERVIEW -> DashboardOverviewContent(
             state = state,
@@ -90,30 +137,121 @@ fun DashboardScreen(
             onOpenSubView = onOpenSubView,
             onBrowseDirectory = onBrowseDirectory,
             onJumpToAiAgent = onJumpToAiAgent,
+            onJumpToAppsAndAndroidData = onJumpToAppsAndAndroidData,
+            onOpenUpdateDownload = onOpenUpdateDownload,
             onExportReport = onExportReport
         )
         DashboardSubView.LARGE_FILES -> LargeFilesSubScreen(
             state = state,
             onBack = { onOpenSubView(DashboardSubView.OVERVIEW) },
-            onAddNodeToQueue = onAddNodeToQueue
+            onToggleNodeInQueue = onToggleNodeInQueue,
+            onPreviewFile = ::handlePreview,
+            onJumpToQueue = onJumpToQueue
         )
         DashboardSubView.DUPLICATES -> DuplicatesSubScreen(
             state = state,
             onBack = { onOpenSubView(DashboardSubView.OVERVIEW) },
-            onAddItemsToQueue = onAddItemsToQueue
+            onToggleItemInQueue = onToggleItemInQueue,
+            onAddItemsToQueue = onAddItemsToQueue,
+            onJumpToQueue = onJumpToQueue
         )
         DashboardSubView.JUNK_AND_APKS -> JunkSubScreen(
             state = state,
             onBack = { onOpenSubView(DashboardSubView.OVERVIEW) },
-            onAddItemsToQueue = onAddItemsToQueue
+            onToggleItemInQueue = onToggleItemInQueue,
+            onAddItemsToQueue = onAddItemsToQueue,
+            onJumpToQueue = onJumpToQueue
+        )
+        DashboardSubView.SOCIAL_RADAR -> SocialRadarSubScreen(
+            state = state,
+            onBack = { onOpenSubView(DashboardSubView.OVERVIEW) },
+            onToggleNodeInQueue = onToggleNodeInQueue,
+            onPreviewFile = ::handlePreview,
+            onJumpToQueue = onJumpToQueue
         )
         DashboardSubView.FOLDER_TREE -> FolderTreeSubScreen(
             state = state,
             onBack = { onOpenSubView(DashboardSubView.OVERVIEW) },
             onBrowseDirectory = onBrowseDirectory,
-            onNavigateUp = onNavigateUp,
-            onAddNodeToQueue = onAddNodeToQueue
+            onNavigateUp = { onNavigateUp() },
+            onToggleNodeInQueue = onToggleNodeInQueue,
+            onPreviewFile = ::handlePreview,
+            onJumpToQueue = onJumpToQueue
         )
+    }
+
+    val previewImg = inlineImagePreview
+    if (previewImg != null) {
+        Dialog(
+            onDismissRequest = { inlineImagePreview = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(0.92f),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(previewImg.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${FormatUtils.formatBytes(previewImg.sizeBytes)} · ${FormatUtils.formatDateTime(previewImg.lastModified)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { inlineImagePreview = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "关闭")
+                        }
+                    }
+                    AsyncImage(
+                        model = File(previewImg.path),
+                        contentDescription = previewImg.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(12.dp))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkedQueueBottomBar(state: MainUiState, onJumpToQueue: () -> Unit) {
+    if (state.selectedQueueCount <= 0) return
+    Surface(tonalElevation = 4.dp, color = MaterialTheme.colorScheme.surface) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text(
+                    "已标红 ${state.selectedQueueCount} 项待删",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = DangerRed
+                )
+                Text(
+                    "预计释放 ${FormatUtils.formatBytes(state.selectedQueueBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Button(
+                onClick = onJumpToQueue,
+                colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
+            ) {
+                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("去确认删除")
+            }
+        }
     }
 }
 
@@ -125,6 +263,8 @@ private fun DashboardOverviewContent(
     onOpenSubView: (DashboardSubView) -> Unit,
     onBrowseDirectory: (String) -> Unit,
     onJumpToAiAgent: () -> Unit,
+    onJumpToAppsAndAndroidData: () -> Unit,
+    onOpenUpdateDownload: (String) -> Unit,
     onExportReport: () -> Unit
 ) {
     val snapshot = state.snapshot
@@ -134,6 +274,32 @@ private fun DashboardOverviewContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Update available banner
+        val upd = state.updateInfo
+        if (upd != null && upd.hasUpdate) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("发现新版本 ${upd.latestVersion}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("当前 v${upd.currentVersion}，点击下载可直接覆盖更新", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Button(onClick = { onOpenUpdateDownload(upd.apkDownloadUrl) }) {
+                            Text("更新")
+                        }
+                    }
+                }
+            }
+        }
+
         if (!state.permissionHealth.hasAllFilesAccess) {
             item {
                 Card(
@@ -151,7 +317,7 @@ private fun DashboardOverviewContent(
                             style = MaterialTheme.typography.bodySmall
                         )
                         Button(onClick = onRequestAllFilesPermission) {
-                            Text("立即前往系统设置开启")
+                            Text("立即前往开启权限")
                         }
                     }
                 }
@@ -208,7 +374,7 @@ private fun DashboardOverviewContent(
                                 }
                             } else {
                                 Text(
-                                    text = "点击下方开始扫描，全面分析目录体积、大文件、重复文件与垃圾。",
+                                    text = "点击下方开始扫描，全面分析目录体积、微信/QQ/录屏大户、大文件、重复文件与垃圾。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -268,14 +434,14 @@ private fun DashboardOverviewContent(
                         ) {
                             Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("导出空间诊断报告 (可发给电脑端 AI 零费用分析)")
+                            Text("导出空间诊断报告 (发给电脑端 AI 零费用分析)")
                         }
                     }
                 }
             }
         }
 
-        // Quick Module Grid (2x2)
+        // Quick Module Grid (3x2 including Social/WeChat Radar & Android/data!)
         item {
             val largeCount = snapshot?.largeFiles?.size ?: 0
             val largeBytes = snapshot?.largeFiles?.sumOf { it.sizeBytes } ?: 0L
@@ -283,16 +449,36 @@ private fun DashboardOverviewContent(
             val dupBytes = snapshot?.duplicates?.sumOf { it.reclaimableBytes } ?: 0L
             val junkCount = snapshot?.junkCandidates?.size ?: 0
             val junkBytes = snapshot?.junkCandidates?.sumOf { it.sizeBytes } ?: 0L
+            val socialBytes = snapshot?.socialBuckets?.sumOf { it.totalBytes } ?: 0L
+            val socialCount = snapshot?.socialBuckets?.size ?: 0
             val dirCount = snapshot?.topDirectories?.size ?: 0
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     QuickModuleCard(
                         modifier = Modifier.weight(1f),
-                        icon = Icons.Default.Storage,
+                        icon = Icons.Default.Forum,
+                        accent = Color(0xFF07C160),
+                        title = "微信/QQ/录屏大户",
+                        subtitle = if (snapshot != null) "$socialCount 类 · ${FormatUtils.formatBytes(socialBytes)}" else "专项排查",
+                        onClick = { onOpenSubView(DashboardSubView.SOCIAL_RADAR) }
+                    )
+                    QuickModuleCard(
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.Default.FolderSpecial,
                         accent = DangerRed,
+                        title = "Android/data 深清",
+                        subtitle = state.androidDataResult?.let { FormatUtils.formatBytes(it.totalBytes) } ?: state.shizukuStatus.label,
+                        onClick = onJumpToAppsAndAndroidData
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickModuleCard(
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.Default.Storage,
+                        accent = Color(0xFFEA580C),
                         title = "大文件雷达",
-                        subtitle = if (snapshot != null) "$largeCount 个 · ${FormatUtils.formatBytes(largeBytes)}" else "待扫描",
+                        subtitle = if (snapshot != null) "$largeCount 个 · ${FormatUtils.formatBytes(largeBytes)}" else "支持预览播放",
                         onClick = { onOpenSubView(DashboardSubView.LARGE_FILES) }
                     )
                     QuickModuleCard(
@@ -473,7 +659,7 @@ private fun QuickModuleCard(
             ) {
                 Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
             }
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 subtitle,
                 style = MaterialTheme.typography.labelSmall,
@@ -516,53 +702,231 @@ private fun SubScreenHeader(title: String, subtitle: String, onBack: () -> Unit,
 }
 
 @Composable
-private fun LargeFilesSubScreen(
+private fun SocialRadarSubScreen(
     state: MainUiState,
     onBack: () -> Unit,
-    onAddNodeToQueue: (FileNode, RiskLevel, String, CleanupSource) -> Unit
+    onToggleNodeInQueue: (FileNode, RiskLevel, String, CleanupSource) -> Unit,
+    onPreviewFile: (FileNode) -> Unit,
+    onJumpToQueue: () -> Unit
 ) {
-    val files = state.snapshot?.largeFiles.orEmpty()
+    val buckets = state.snapshot?.socialBuckets.orEmpty()
     val rootPath = state.snapshot?.rootPath ?: "/storage/emulated/0"
+    val queuedPaths = state.queuedPaths
+    var selectedBucketId by remember(buckets) { mutableStateOf(buckets.firstOrNull()?.id) }
+    val activeBucket = buckets.firstOrNull { it.id == selectedBucketId } ?: buckets.firstOrNull()
+
     Column(modifier = Modifier.fillMaxSize()) {
-        SubScreenHeader("大文件雷达 (≥5MB)", "共 ${files.size} 个大文件，点击右侧图标加入清理清单", onBack)
-        if (files.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("暂无大文件记录，请先在概览页扫描", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SubScreenHeader("微信 / QQ / 录屏 / 下载大户", "点击条目直接标红待删，点预览图标可先看内容", onBack)
+        if (buckets.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("暂无社交与下载专项记录，请先全盘扫描", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(files, key = { it.path }) { node ->
-                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null, tint = categoryColor(node.category))
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(node.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    FormatUtils.shortenPath(node.path, rootPath),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(buckets, key = { it.id }) { b ->
+                    FilterChip(
+                        selected = activeBucket?.id == b.id,
+                        onClick = { selectedBucketId = b.id },
+                        label = { Text("${b.title} (${FormatUtils.formatBytes(b.totalBytes)})") }
+                    )
+                }
+            }
+            if (activeBucket != null) {
+                Text(
+                    text = "${activeBucket.subtitle} · 共 ${activeBucket.fileCount} 个文件，显示体积最大的 ${activeBucket.files.size} 个",
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(activeBucket.files, key = { it.path }) { node ->
+                        FileActionCard(
+                            node = node,
+                            rootPath = rootPath,
+                            isMarked = node.path in queuedPaths,
+                            onToggle = {
+                                onToggleNodeInQueue(
+                                    node,
+                                    RiskLevel.CAUTION,
+                                    "[${activeBucket.title}] ${FormatUtils.formatBytes(node.sizeBytes)}",
+                                    CleanupSource.DASHBOARD
                                 )
-                                Text(
-                                    "${FormatUtils.formatBytes(node.sizeBytes)} · ${node.category.label} · ${FormatUtils.formatShortDate(node.lastModified)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            IconButton(onClick = {
-                                onAddNodeToQueue(node, RiskLevel.CAUTION, "大文件 (${FormatUtils.formatBytes(node.sizeBytes)})", CleanupSource.DASHBOARD)
-                            }) {
-                                Icon(Icons.Default.AddTask, contentDescription = "加入清理清单", tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
+                            },
+                            onPreview = { onPreviewFile(node) }
+                        )
                     }
                 }
             }
+        }
+        MarkedQueueBottomBar(state, onJumpToQueue)
+    }
+}
+
+@Composable
+private fun LargeFilesSubScreen(
+    state: MainUiState,
+    onBack: () -> Unit,
+    onToggleNodeInQueue: (FileNode, RiskLevel, String, CleanupSource) -> Unit,
+    onPreviewFile: (FileNode) -> Unit,
+    onJumpToQueue: () -> Unit
+) {
+    val allFiles = state.snapshot?.largeFiles.orEmpty()
+    val rootPath = state.snapshot?.rootPath ?: "/storage/emulated/0"
+    val queuedPaths = state.queuedPaths
+
+    var filterCategory by remember { mutableStateOf<FileCategory?>(null) }
+    var sortByOldest by remember { mutableStateOf(false) }
+
+    val displayed = remember(allFiles, filterCategory, sortByOldest) {
+        val f = if (filterCategory == null) allFiles else allFiles.filter { it.category == filterCategory }
+        if (sortByOldest) f.sortedBy { it.lastModified } else f.sortedByDescending { it.sizeBytes }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SubScreenHeader(
+            title = "大文件雷达 (${displayed.size})",
+            subtitle = "点条目直接标红待删，点右侧按钮可先预览/播放",
+            onBack = onBack,
+            trailing = {
+                TextButton(onClick = { sortByOldest = !sortByOldest }) {
+                    Text(if (sortByOldest) "最久未动" else "体积最大")
+                }
+            }
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item {
+                FilterChip(
+                    selected = filterCategory == null,
+                    onClick = { filterCategory = null },
+                    label = { Text("全部 (${allFiles.size})") }
+                )
+            }
+            items(listOf(FileCategory.VIDEO, FileCategory.IMAGE, FileCategory.APK, FileCategory.ARCHIVE, FileCategory.DOCUMENT, FileCategory.OTHER)) { cat ->
+                val cnt = allFiles.count { it.category == cat }
+                if (cnt > 0) {
+                    FilterChip(
+                        selected = filterCategory == cat,
+                        onClick = { filterCategory = cat },
+                        label = { Text("${cat.label} ($cnt)") }
+                    )
+                }
+            }
+        }
+
+        if (displayed.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("当前分类暂无大文件", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(displayed, key = { it.path }) { node ->
+                    FileActionCard(
+                        node = node,
+                        rootPath = rootPath,
+                        isMarked = node.path in queuedPaths,
+                        onToggle = {
+                            onToggleNodeInQueue(node, RiskLevel.CAUTION, "大文件 (${FormatUtils.formatBytes(node.sizeBytes)})", CleanupSource.DASHBOARD)
+                        },
+                        onPreview = { onPreviewFile(node) }
+                    )
+                }
+            }
+        }
+        MarkedQueueBottomBar(state, onJumpToQueue)
+    }
+}
+
+@Composable
+private fun FileActionCard(
+    node: FileNode,
+    rootPath: String,
+    isMarked: Boolean,
+    onToggle: () -> Unit,
+    onPreview: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle),
+        shape = RoundedCornerShape(14.dp),
+        border = if (isMarked) BorderStroke(1.5.dp, DangerRed) else null,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isMarked) DangerRed.copy(alpha = 0.09f) else MaterialTheme.colorScheme.surface
+        )
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!node.isDirectory && node.category == FileCategory.IMAGE) {
+                AsyncImage(
+                    model = File(node.path),
+                    contentDescription = node.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp))
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background((if (isMarked) DangerRed else categoryColor(node.category)).copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (node.category == FileCategory.VIDEO) Icons.Default.PlayArrow else Icons.AutoMirrored.Filled.InsertDriveFile,
+                        contentDescription = null,
+                        tint = if (isMarked) DangerRed else categoryColor(node.category)
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    node.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isMarked) DangerRed else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    FormatUtils.shortenPath(node.path, rootPath),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "${FormatUtils.formatBytes(node.sizeBytes)} · ${node.category.label} · ${FormatUtils.formatShortDate(node.lastModified)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isMarked) DangerRed else MaterialTheme.colorScheme.primary
+                )
+            }
+            if (!node.isDirectory) {
+                IconButton(onClick = onPreview, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.Visibility, contentDescription = "预览", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Icon(
+                imageVector = if (isMarked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                contentDescription = if (isMarked) "已标红待删" else "标红待删",
+                tint = if (isMarked) DangerRed else MaterialTheme.colorScheme.outline
+            )
         }
     }
 }
@@ -571,14 +935,18 @@ private fun LargeFilesSubScreen(
 private fun DuplicatesSubScreen(
     state: MainUiState,
     onBack: () -> Unit,
-    onAddItemsToQueue: (List<CleanupItem>) -> Unit
+    onToggleItemInQueue: (CleanupItem) -> Unit,
+    onAddItemsToQueue: (List<CleanupItem>) -> Unit,
+    onJumpToQueue: () -> Unit
 ) {
     val groups = state.snapshot?.duplicates.orEmpty()
     val rootPath = state.snapshot?.rootPath ?: "/storage/emulated/0"
+    val queuedPaths = state.queuedPaths
+
     Column(modifier = Modifier.fillMaxSize()) {
         SubScreenHeader(
             title = "重复文件 (${groups.size} 组)",
-            subtitle = "自动保留最早的 1 份，仅建议清理多余副本",
+            subtitle = "自动保留最早的 1 份，点击副本可标红待删",
             onBack = onBack,
             trailing = {
                 if (groups.isNotEmpty()) {
@@ -598,17 +966,21 @@ private fun DuplicatesSubScreen(
                         }
                         onAddItemsToQueue(extras)
                     }) {
-                        Text("一键勾选副本")
+                        Text("一键标红副本", color = DangerRed)
                     }
                 }
             }
         )
         if (groups.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text("未发现重复文件（≥100KB）", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 items(groups, key = { it.hash + it.fileSize }) { group ->
                     Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -626,44 +998,60 @@ private fun DuplicatesSubScreen(
                                 )
                             }
                             group.files.forEachIndexed { idx, file ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        if (idx == 0) "[保留]" else "[副本]",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (idx == 0) SafeGreen else CautionAmber,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        FormatUtils.shortenPath(file.path, rootPath),
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (idx > 0) {
-                                        IconButton(
-                                            modifier = Modifier.size(32.dp),
-                                            onClick = {
-                                                onAddItemsToQueue(
-                                                    listOf(
-                                                        CleanupItem(
-                                                            path = file.path,
-                                                            name = file.name,
-                                                            sizeBytes = file.sizeBytes,
-                                                            isDirectory = false,
-                                                            risk = RiskLevel.SAFE,
-                                                            reason = "重复文件副本（与 ${group.files.first().name} 内容完全一致）",
-                                                            source = CleanupSource.DASHBOARD
-                                                        )
-                                                    )
+                                val isMarked = file.path in queuedPaths
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = idx > 0) {
+                                            onToggleItemInQueue(
+                                                CleanupItem(
+                                                    path = file.path,
+                                                    name = file.name,
+                                                    sizeBytes = file.sizeBytes,
+                                                    isDirectory = false,
+                                                    risk = RiskLevel.SAFE,
+                                                    reason = "重复文件副本（与 ${group.files.first().name} 内容完全一致）",
+                                                    source = CleanupSource.DASHBOARD
                                                 )
-                                            }
-                                        ) {
-                                            Icon(Icons.Default.AddTask, contentDescription = "加入清单", modifier = Modifier.size(18.dp))
+                                            )
+                                        },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isMarked) DangerRed.copy(alpha = 0.12f) else Color.Transparent
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            when {
+                                                idx == 0 -> "[保留]"
+                                                isMarked -> "[待删]"
+                                                else -> "[副本]"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = when {
+                                                idx == 0 -> SafeGreen
+                                                isMarked -> DangerRed
+                                                else -> CautionAmber
+                                            },
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            FormatUtils.shortenPath(file.path, rootPath),
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isMarked) DangerRed else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (idx > 0) {
+                                            Icon(
+                                                imageVector = if (isMarked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                                contentDescription = null,
+                                                tint = if (isMarked) DangerRed else MaterialTheme.colorScheme.outline,
+                                                modifier = Modifier.size(18.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -673,6 +1061,7 @@ private fun DuplicatesSubScreen(
                 }
             }
         }
+        MarkedQueueBottomBar(state, onJumpToQueue)
     }
 }
 
@@ -680,14 +1069,18 @@ private fun DuplicatesSubScreen(
 private fun JunkSubScreen(
     state: MainUiState,
     onBack: () -> Unit,
-    onAddItemsToQueue: (List<CleanupItem>) -> Unit
+    onToggleItemInQueue: (CleanupItem) -> Unit,
+    onAddItemsToQueue: (List<CleanupItem>) -> Unit,
+    onJumpToQueue: () -> Unit
 ) {
     val items = state.snapshot?.junkCandidates.orEmpty()
     val rootPath = state.snapshot?.rootPath ?: "/storage/emulated/0"
+    val queuedPaths = state.queuedPaths
+
     Column(modifier = Modifier.fillMaxSize()) {
         SubScreenHeader(
             title = "安装包与垃圾候选 (${items.size})",
-            subtitle = "APK、日志临时文件、缩略图缓存、空文件夹等",
+            subtitle = "点击条目即可标红待删",
             onBack = onBack,
             trailing = {
                 val safeItems = items.filter { it.risk == RiskLevel.SAFE }
@@ -707,19 +1100,45 @@ private fun JunkSubScreen(
                             }
                         )
                     }) {
-                        Text("全选安全项")
+                        Text("全选安全项", color = DangerRed)
                     }
                 }
             }
         )
         if (items.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text("非常干净！未发现冗余安装包或垃圾文件", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 items(items, key = { it.path }) { j ->
-                    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    val isMarked = j.path in queuedPaths
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onToggleItemInQueue(
+                                    CleanupItem(
+                                        path = j.path,
+                                        name = j.name,
+                                        sizeBytes = j.sizeBytes,
+                                        isDirectory = j.isDirectory,
+                                        risk = j.risk,
+                                        reason = "[${j.kind.label}] ${j.reason}",
+                                        source = CleanupSource.DASHBOARD
+                                    )
+                                )
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        border = if (isMarked) BorderStroke(1.5.dp, DangerRed) else null,
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isMarked) DangerRed.copy(alpha = 0.09f) else MaterialTheme.colorScheme.surface
+                        )
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -727,11 +1146,18 @@ private fun JunkSubScreen(
                             Icon(
                                 if (j.isDirectory) Icons.Default.Folder else Icons.Default.Android,
                                 contentDescription = null,
-                                tint = if (j.risk == RiskLevel.SAFE) SafeGreen else CautionAmber
+                                tint = if (isMarked) DangerRed else if (j.risk == RiskLevel.SAFE) SafeGreen else CautionAmber
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(j.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    j.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isMarked) DangerRed else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     FormatUtils.shortenPath(j.path, rootPath),
                                     style = MaterialTheme.typography.labelSmall,
@@ -742,32 +1168,21 @@ private fun JunkSubScreen(
                                 Text(
                                     "${j.kind.label} · ${FormatUtils.formatBytes(j.sizeBytes)} · ${j.reason}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (j.risk == RiskLevel.SAFE) SafeGreen else CautionAmber,
+                                    color = if (isMarked) DangerRed else if (j.risk == RiskLevel.SAFE) SafeGreen else CautionAmber,
                                     maxLines = 2
                                 )
                             }
-                            IconButton(onClick = {
-                                onAddItemsToQueue(
-                                    listOf(
-                                        CleanupItem(
-                                            path = j.path,
-                                            name = j.name,
-                                            sizeBytes = j.sizeBytes,
-                                            isDirectory = j.isDirectory,
-                                            risk = j.risk,
-                                            reason = "[${j.kind.label}] ${j.reason}",
-                                            source = CleanupSource.DASHBOARD
-                                        )
-                                    )
-                                )
-                            }) {
-                                Icon(Icons.Default.AddTask, contentDescription = "加入清理清单", tint = MaterialTheme.colorScheme.primary)
-                            }
+                            Icon(
+                                imageVector = if (isMarked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = if (isMarked) DangerRed else MaterialTheme.colorScheme.outline
+                            )
                         }
                     }
                 }
             }
         }
+        MarkedQueueBottomBar(state, onJumpToQueue)
     }
 }
 
@@ -777,10 +1192,14 @@ private fun FolderTreeSubScreen(
     onBack: () -> Unit,
     onBrowseDirectory: (String) -> Unit,
     onNavigateUp: () -> Unit,
-    onAddNodeToQueue: (FileNode, RiskLevel, String, CleanupSource) -> Unit
+    onToggleNodeInQueue: (FileNode, RiskLevel, String, CleanupSource) -> Unit,
+    onPreviewFile: (FileNode) -> Unit,
+    onJumpToQueue: () -> Unit
 ) {
     val rootPath = state.snapshot?.rootPath ?: "/storage/emulated/0"
     val shortCurrent = FormatUtils.shortenPath(state.currentBrowsePath, rootPath)
+    val queuedPaths = state.queuedPaths
+
     Column(modifier = Modifier.fillMaxSize()) {
         SubScreenHeader(
             title = "目录占用树 (WizTree 模式)",
@@ -794,14 +1213,28 @@ private fun FolderTreeSubScreen(
                 }
             }
         )
-        LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             items(state.currentBrowseItems, key = { it.path }) { node ->
+                val isMarked = node.path in queuedPaths
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = node.isDirectory) { onBrowseDirectory(node.path) },
+                        .clickable {
+                            if (node.isDirectory) {
+                                onBrowseDirectory(node.path)
+                            } else {
+                                onToggleNodeInQueue(node, RiskLevel.CAUTION, "目录树选取 ($shortCurrent)", CleanupSource.MANUAL)
+                            }
+                        },
                     shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    border = if (isMarked) BorderStroke(1.5.dp, DangerRed) else null,
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isMarked) DangerRed.copy(alpha = 0.09f) else MaterialTheme.colorScheme.surface
+                    )
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -810,11 +1243,18 @@ private fun FolderTreeSubScreen(
                         Icon(
                             if (node.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
                             contentDescription = null,
-                            tint = if (node.isDirectory) MaterialTheme.colorScheme.primary else categoryColor(node.category)
+                            tint = if (isMarked) DangerRed else if (node.isDirectory) MaterialTheme.colorScheme.primary else categoryColor(node.category)
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(node.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                node.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isMarked) DangerRed else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Text(
                                 buildString {
                                     append(FormatUtils.formatBytes(node.sizeBytes))
@@ -825,19 +1265,29 @@ private fun FolderTreeSubScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        if (!node.isDirectory) {
+                            IconButton(onClick = { onPreviewFile(node) }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Default.Visibility, contentDescription = "预览", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                         IconButton(onClick = {
-                            onAddNodeToQueue(
+                            onToggleNodeInQueue(
                                 node,
-                                if (node.isDirectory) RiskLevel.CAUTION else RiskLevel.CAUTION,
-                                "从目录树手动选取 (${shortCurrent})",
+                                RiskLevel.CAUTION,
+                                "从目录树手动选取 ($shortCurrent)",
                                 CleanupSource.MANUAL
                             )
                         }) {
-                            Icon(Icons.Default.AddTask, contentDescription = "加入清理清单", tint = MaterialTheme.colorScheme.primary)
+                            Icon(
+                                imageVector = if (isMarked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                contentDescription = if (isMarked) "已标红待删" else "标红待删",
+                                tint = if (isMarked) DangerRed else MaterialTheme.colorScheme.outline
+                            )
                         }
                     }
                 }
             }
         }
+        MarkedQueueBottomBar(state, onJumpToQueue)
     }
 }

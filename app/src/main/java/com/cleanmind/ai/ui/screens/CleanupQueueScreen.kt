@@ -1,5 +1,7 @@
 package com.cleanmind.ai.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,15 +19,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.RestoreFromTrash
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -33,7 +36,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,11 +45,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cleanmind.ai.model.RiskLevel
 import com.cleanmind.ai.model.TrashEntry
 import com.cleanmind.ai.ui.MainUiState
+import com.cleanmind.ai.ui.theme.CautionAmber
 import com.cleanmind.ai.ui.theme.DangerRed
 import com.cleanmind.ai.ui.theme.SafeGreen
 import com.cleanmind.ai.util.FormatUtils
@@ -65,7 +70,8 @@ fun CleanupQueueScreen(
     onEmptyTrash: () -> Unit
 ) {
     var showTrashTab by remember { mutableStateOf(false) }
-    var moveToTrashMode by remember { mutableStateOf(true) }
+    // Default false: direct delete with 1 confirmation round frees disk space immediately!
+    var useTrashInstead by remember { mutableStateOf(false) }
     var showConfirmDialog by remember { mutableStateOf(false) }
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
 
@@ -75,23 +81,25 @@ fun CleanupQueueScreen(
     val rootPath = state.snapshot?.rootPath ?: "/storage/emulated/0"
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Tab switcher
-        Surface(tonalElevation = 2.dp, color = MaterialTheme.colorScheme.surface) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = !showTrashTab,
-                    onClick = { showTrashTab = false },
-                    label = { Text("待确认清单 (${state.cleanupQueue.size})") }
-                )
-                FilterChip(
-                    selected = showTrashTab,
-                    onClick = { showTrashTab = true },
-                    label = { Text("安全回收站 (${state.trashEntries.size})") }
-                )
+        // Show secondary Trash switcher only when Trash has items or user opted into Trash
+        if (state.trashEntries.isNotEmpty() || showTrashTab) {
+            Surface(tonalElevation = 2.dp, color = MaterialTheme.colorScheme.surface) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = !showTrashTab,
+                        onClick = { showTrashTab = false },
+                        label = { Text("待删清单 (${state.cleanupQueue.size})") }
+                    )
+                    FilterChip(
+                        selected = showTrashTab,
+                        onClick = { showTrashTab = true },
+                        label = { Text("回收站 (${state.trashEntries.size})") }
+                    )
+                }
             }
         }
 
@@ -100,27 +108,35 @@ fun CleanupQueueScreen(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-                        Text("清理清单为空", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("还没有标红待删的文件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "你可以去「AI 侦探」让 AI 生成清理方案，或在「概览 / AI 识图」中勾选要清理的文件加入这里，最后再统一安全执行。",
+                            "在「AI 侦探」「AI 识图」或「概览」里选中要清理的项目后会标红汇总到这里，核对一轮确认即可直接删除释放空间。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             } else {
-                // Controls row
+                // Top toolbar
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     val allSelected = selectedItems.size == state.cleanupQueue.size
-                    TextButton(onClick = { onSelectAll(!allSelected) }) {
-                        Text(if (allSelected) "取消全选" else "全选 (${state.cleanupQueue.size})")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { onSelectAll(!allSelected) }) {
+                            Text(if (allSelected) "取消全选" else "全选标红 (${state.cleanupQueue.size})")
+                        }
+                        Text(
+                            "· 红色 = 将删除",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DangerRed,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                     TextButton(onClick = onClearQueue) {
-                        Text("清空列表", color = DangerRed)
+                        Text("清空列表", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
 
@@ -130,16 +146,58 @@ fun CleanupQueueScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(state.cleanupQueue, key = { it.id }) { item ->
-                        Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        val markedForDelete = item.selected
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleItem(item.id) },
+                            shape = RoundedCornerShape(14.dp),
+                            border = if (markedForDelete) BorderStroke(1.5.dp, DangerRed) else null,
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (markedForDelete) {
+                                    DangerRed.copy(alpha = 0.09f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                }
+                            )
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Checkbox(checked = item.selected, onCheckedChange = { onToggleItem(item.id) })
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Checkbox(
+                                    checked = markedForDelete,
+                                    onCheckedChange = { onToggleItem(item.id) },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = DangerRed,
+                                        checkmarkColor = Color.White
+                                    )
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (markedForDelete) {
+                                            Surface(color = DangerRed, shape = RoundedCornerShape(5.dp)) {
+                                                Text(
+                                                    "待删除",
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
                                         RiskBadge(item.risk)
-                                        Text(item.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = item.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (markedForDelete) DangerRed else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                     Text(
                                         FormatUtils.shortenPath(item.path, rootPath),
@@ -150,60 +208,62 @@ fun CleanupQueueScreen(
                                     )
                                     Text(
                                         "${FormatUtils.formatBytes(item.sizeBytes)} · ${item.source.label} · ${item.reason}",
-                                        style = MaterialTheme.typography.labelSmall
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (markedForDelete) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 IconButton(onClick = { onRemoveItem(item.id) }) {
-                                    Icon(Icons.Default.Close, contentDescription = "移出清单", modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Close, contentDescription = "移出列表", modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
                     }
                 }
 
-                // Bottom safe-mode & execute bar
+                // Bottom clean delete action bar
                 Surface(tonalElevation = 4.dp, color = MaterialTheme.colorScheme.surface) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Shield, contentDescription = null, tint = if (moveToTrashMode) SafeGreen else DangerRed, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Column {
-                                    Text(
-                                        if (moveToTrashMode) "安全模式：先移入软件内回收站（随时可还原）" else "彻底删除模式：直接永久删除释放空间",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                            Switch(checked = moveToTrashMode, onCheckedChange = { moveToTrashMode = it })
-                        }
-
                         Button(
                             onClick = { showConfirmDialog = true },
                             enabled = selectedItems.isNotEmpty() && !state.isExecutingCleanup,
                             modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (moveToTrashMode) MaterialTheme.colorScheme.primary else DangerRed
-                            )
+                            colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
                         ) {
                             if (state.isExecutingCleanup) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                                 Spacer(Modifier.width(8.dp))
                                 Text("正在清理...")
                             } else {
+                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
                                 Text(
-                                    if (moveToTrashMode) {
-                                        "移入回收站：${selectedItems.size} 项 (${FormatUtils.formatBytes(selectedBytes)})"
+                                    if (useTrashInstead) {
+                                        "移入回收站：已标红 ${selectedItems.size} 项 (${FormatUtils.formatBytes(selectedBytes)})"
                                     } else {
-                                        "永久删除：${selectedItems.size} 项 (${FormatUtils.formatBytes(selectedBytes)})"
-                                    }
+                                        "删除已标红的 ${selectedItems.size} 项（释放 ${FormatUtils.formatBytes(selectedBytes)}）"
+                                    },
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { useTrashInstead = !useTrashInstead },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = useTrashInstead,
+                                onCheckedChange = { useTrashInstead = it },
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "改为先暂存到回收站（可还原，但清空回收站前不会立刻腾出空间）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -214,12 +274,7 @@ fun CleanupQueueScreen(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.RestoreFromTrash, contentDescription = null, modifier = Modifier.size(56.dp), tint = SafeGreen.copy(alpha = 0.5f))
-                        Text("安全回收站为空", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            "在安全模式下清理的文件会先暂存在这里，确认无误后可点击「清空回收站」彻底释放空间。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text("回收站为空", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                 }
             } else {
@@ -264,7 +319,7 @@ fun CleanupQueueScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        "${FormatUtils.formatBytes(entry.sizeBytes)} · 移入于 ${FormatUtils.formatDateTime(entry.deletedAt)}",
+                                        "${FormatUtils.formatBytes(entry.sizeBytes)} · ${FormatUtils.formatDateTime(entry.deletedAt)}",
                                         style = MaterialTheme.typography.labelSmall
                                     )
                                 }
@@ -285,34 +340,65 @@ fun CleanupQueueScreen(
         }
     }
 
+    // One-round confirmation dialog before deleting
     if (showConfirmDialog) {
+        val cautionCount = selectedItems.count { it.risk != RiskLevel.SAFE }
+        val previewNames = selectedItems.take(5).joinToString("\n") {
+            "• ${it.name} (${FormatUtils.formatBytes(it.sizeBytes)})"
+        }
+        val extraLine = if (selectedItems.size > 5) "\n… 以及其余 ${selectedItems.size - 5} 项" else ""
+
         AlertDialog(
             onDismissRequest = { showConfirmDialog = false },
-            title = { Text(if (moveToTrashMode) "确认移入安全回收站？" else "确认永久删除？") },
-            text = {
+            title = {
                 Text(
-                    if (moveToTrashMode) {
-                        "将把已选的 ${selectedItems.size} 个项目（共 ${FormatUtils.formatBytes(selectedBytes)}）移入安全回收站。\n\n注意：如需立刻释放手机磁盘可用空间，移入后可在回收站点击「清空释放空间」。"
-                    } else {
-                        "即将永久删除 ${selectedItems.size} 个项目，立即释放 ${FormatUtils.formatBytes(selectedBytes)}，删除后无法恢复！请确认清单中不含重要个人文件。"
-                    }
+                    if (useTrashInstead) "确认移入回收站？" else "确认删除这 ${selectedItems.size} 项？",
+                    fontWeight = FontWeight.Bold
                 )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (useTrashInstead) {
+                            "共 ${selectedItems.size} 项（${FormatUtils.formatBytes(selectedBytes)}）将暂存到回收站。"
+                        } else {
+                            "即将彻底删除 ${selectedItems.size} 个标红项目，立即释放 ${FormatUtils.formatBytes(selectedBytes)}（删除后不可恢复）："
+                        }
+                    )
+                    if (cautionCount > 0) {
+                        Text(
+                            "⚠️ 其中包含 $cautionCount 项「谨慎/高风险」文件，请确认不是重要个人资料。",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CautionAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Surface(
+                        color = DangerRed.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = previewNames + extraLine,
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showConfirmDialog = false
-                        onExecuteCleanup(moveToTrashMode)
+                        onExecuteCleanup(useTrashInstead)
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (moveToTrashMode) MaterialTheme.colorScheme.primary else DangerRed
-                    )
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
                 ) {
-                    Text(if (moveToTrashMode) "确认移入" else "确认永久删除")
+                    Text(if (useTrashInstead) "确认移入" else "确认删除")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showConfirmDialog = false }) { Text("取消") }
+                TextButton(onClick = { showConfirmDialog = false }) { Text("再看看") }
             }
         )
     }
@@ -320,8 +406,8 @@ fun CleanupQueueScreen(
     if (showEmptyTrashDialog) {
         AlertDialog(
             onDismissRequest = { showEmptyTrashDialog = false },
-            title = { Text("清空安全回收站？") },
-            text = { Text("将永久删除回收站中的 ${state.trashEntries.size} 个项目，立刻释放 ${FormatUtils.formatBytes(trashBytes)}，无法恢复。") },
+            title = { Text("清空回收站？") },
+            text = { Text("将永久删除回收站中的 ${state.trashEntries.size} 个项目，立刻释放 ${FormatUtils.formatBytes(trashBytes)}。") },
             confirmButton = {
                 Button(
                     onClick = {

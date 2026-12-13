@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,17 +22,21 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddTask
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,6 +53,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.cleanmind.ai.model.VisionAnalysisItem
 import com.cleanmind.ai.model.VisionVerdict
@@ -68,9 +74,11 @@ fun VisionCleanerScreen(
     onStartAnalysis: () -> Unit,
     onToggleItem: (String) -> Unit,
     onAddSelectedToQueue: () -> Unit,
+    onJumpToQueue: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     var verdictFilter by remember { mutableStateOf<VisionVerdict?>(null) }
+    var previewItem by remember { mutableStateOf<VisionAnalysisItem?>(null) }
 
     val candidateCount = when (state.visionMode) {
         VisionPoolMode.SCREENSHOTS -> state.snapshot?.screenshots?.size ?: 0
@@ -104,7 +112,7 @@ fun VisionCleanerScreen(
                 }
 
                 Text(
-                    text = "${state.visionMode.description}（当前检测到 $candidateCount 张候选图，将压缩为轻量缩略图识别以省流量）",
+                    text = "${state.visionMode.description}（当前检测到 $candidateCount 张候选图，将压缩为轻量缩略图识别）",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -181,7 +189,7 @@ fun VisionCleanerScreen(
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
                     Text("AI 视觉识图清理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "自动找出临时验证码截图、快递取件码、模糊误拍照、连拍废片。\n建议使用 Gemini 2.5 Flash / GPT-4o-mini / Qwen-VL 等多模态模型。",
+                        "自动找出临时验证码截图、快递取件码、模糊误拍照、连拍废片。\n选中要删的图会直接标红，也可以点左下角放大镜查看大图。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -196,7 +204,11 @@ fun VisionCleanerScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filteredResults, key = { it.file.path }) { item ->
-                    VisionPhotoCard(item = item, onClick = { onToggleItem(item.file.path) })
+                    VisionPhotoCard(
+                        item = item,
+                        onToggle = { onToggleItem(item.file.path) },
+                        onPreview = { previewItem = item }
+                    )
                 }
             }
         }
@@ -210,14 +222,68 @@ fun VisionCleanerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column {
-                        Text("已选 $selectedCount 张照片", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "已标红 $selectedCount 张照片",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selectedCount > 0) DangerRed else MaterialTheme.colorScheme.onSurface
+                        )
                         Text("预计释放 ${FormatUtils.formatBytes(selectedBytes)}", style = MaterialTheme.typography.labelSmall, color = SafeGreen)
                     }
-                    Button(onClick = onAddSelectedToQueue, enabled = selectedCount > 0) {
-                        Icon(Icons.Default.AddTask, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Button(
+                        onClick = {
+                            onAddSelectedToQueue()
+                            onJumpToQueue()
+                        },
+                        enabled = selectedCount > 0,
+                        colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("加入清理清单")
+                        Text("去确认删除")
                     }
+                }
+            }
+        }
+    }
+
+    // Full-size photo preview dialog
+    val preview = previewItem
+    if (preview != null) {
+        Dialog(
+            onDismissRequest = { previewItem = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(0.92f),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(preview.file.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${FormatUtils.formatBytes(preview.file.sizeBytes)} · ${FormatUtils.formatDateTime(preview.file.lastModified)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { previewItem = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "关闭预览")
+                        }
+                    }
+                    AsyncImage(
+                        model = File(preview.file.path),
+                        contentDescription = preview.file.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(12.dp))
+                    )
+                    Text("[${preview.tag}] ${preview.reason}", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -227,7 +293,8 @@ fun VisionCleanerScreen(
 @Composable
 private fun VisionPhotoCard(
     item: VisionAnalysisItem,
-    onClick: () -> Unit
+    onToggle: () -> Unit,
+    onPreview: () -> Unit
 ) {
     val badgeColor = when (item.verdict) {
         VisionVerdict.DELETE_RECOMMENDED -> DangerRed
@@ -239,12 +306,14 @@ private fun VisionPhotoCard(
             .fillMaxWidth()
             .border(
                 width = if (item.selected) 2.5.dp else 0.dp,
-                color = if (item.selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                color = if (item.selected) DangerRed else Color.Transparent,
                 shape = RoundedCornerShape(14.dp)
             )
-            .clickable(onClick = onClick),
+            .clickable(onClick = onToggle),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(
+            containerColor = if (item.selected) DangerRed.copy(alpha = 0.09f) else MaterialTheme.colorScheme.surface
+        )
     ) {
         Column {
             Box(modifier = Modifier.fillMaxWidth().aspectRatio(1.1f)) {
@@ -274,15 +343,28 @@ private fun VisionPhotoCard(
                         .padding(6.dp)
                         .size(26.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f)),
+                        .background(if (item.selected) DangerRed else Color.Black.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (item.selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                         contentDescription = null,
-                        tint = if (item.selected) Color(0xFF60A5FA) else Color.White,
+                        tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+                // Zoom preview icon at bottom-left
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable(onClick = onPreview),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.ZoomIn, contentDescription = "放大预览", tint = Color.White, modifier = Modifier.size(16.dp))
                 }
                 Surface(
                     color = Color.Black.copy(alpha = 0.6f),
@@ -299,10 +381,10 @@ private fun VisionPhotoCard(
             }
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    text = item.verdict.label,
+                    text = if (item.selected) "已标红待删 · ${item.verdict.label}" else item.verdict.label,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = badgeColor
+                    color = if (item.selected) DangerRed else badgeColor
                 )
                 Text(
                     text = item.reason,

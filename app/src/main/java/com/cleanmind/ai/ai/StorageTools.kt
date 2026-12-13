@@ -7,8 +7,11 @@ import com.cleanmind.ai.model.CleanupSource
 import com.cleanmind.ai.model.JunkKind
 import com.cleanmind.ai.model.RiskLevel
 import com.cleanmind.ai.model.ScanSnapshot
+import com.cleanmind.ai.shizuku.AndroidDataScanResult
+import com.cleanmind.ai.shizuku.ShizukuManager
 import com.cleanmind.ai.storage.StorageScanner
 import com.cleanmind.ai.util.FormatUtils
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -24,8 +27,10 @@ data class ToolExecutionOutput(
 class StorageTools(
     private val scanner: StorageScanner,
     private val trashManager: TrashManager,
+    private val shizukuManager: ShizukuManager,
     private val snapshotProvider: () -> ScanSnapshot?,
-    private val appsProvider: () -> List<AppStorageInfo>
+    private val appsProvider: () -> List<AppStorageInfo>,
+    private val androidDataProvider: () -> AndroidDataScanResult?
 ) {
 
     fun openAiToolDefinitions(): JSONArray {
@@ -125,6 +130,22 @@ class StorageTools(
             required = emptyList()
         ),
         fnSpec(
+            name = "get_social_and_download_breakdown",
+            description = "专项统计微信保存文件、QQ接收文件、手机录屏视频、短视频缓存及浏览器/网盘下载目录的占用与大文件列表。",
+            properties = JSONObject().apply {
+                put("top_files_per_bucket", prop("integer", "每个分类返回的最大文件数，默认 8"))
+            },
+            required = emptyList()
+        ),
+        fnSpec(
+            name = "scan_android_data",
+            description = "通过 Shizuku 深度读取 /storage/emulated/0/Android/data（包含微信、QQ、B站、抖音等 App 的隐藏缓存目录、大文件、以及已卸载应用残留目录）。",
+            properties = JSONObject().apply {
+                put("limit", prop("integer", "返回最占空间的包目录数量，默认 20"))
+            },
+            required = emptyList()
+        ),
+        fnSpec(
             name = "propose_cleanup_plan",
             description = "向用户提交结构化的清理建议清单卡片（不会直接删除文件，用户会在界面确认并可选择移入回收站）。每次给出具体清理推荐时请调用此工具。",
             properties = JSONObject().apply {
@@ -191,6 +212,8 @@ class StorageTools(
             "search_files" -> "正在搜索「${args.optString("query", "")}」..."
             "inspect_file_info" -> "正在检查 ${args.optString("path", "")}..."
             "get_app_storage_ranking" -> "正在分析各 App 空间占用..."
+            "get_social_and_download_breakdown" -> "正在排查微信/QQ/录屏/下载专项占用..."
+            "scan_android_data" -> "正在通过 Shizuku 深度排查 Android/data 隐藏垃圾..."
             "propose_cleanup_plan" -> "正在生成可视化清理建议清单..."
             else -> "正在执行 $toolName..."
         }
@@ -207,6 +230,8 @@ class StorageTools(
             "search_files" -> execSearchFiles(args)
             "inspect_file_info" -> execInspectFile(args)
             "get_app_storage_ranking" -> execAppRanking(args)
+            "get_social_and_download_breakdown" -> execSocialBreakdown(args)
+            "scan_android_data" -> execScanAndroidData(args)
             "propose_cleanup_plan" -> execProposeCleanup(args)
             else -> ToolExecutionOutput(
                 jsonResult = JSONObject().put("error", "Unknown tool: $toolName").toString(),
@@ -288,15 +313,38 @@ class StorageTools(
         val dir = resolveSandboxedFile(rawPath)
         val rootPath = scanner.getRootDirectory().absolutePath
 
-        if (dir == null || !dir.exists() || !dir.isDirectory) {
+        if (dir == null) {
             return ToolExecutionOutput(
-                jsonResult = JSONObject().put("error", "目录不存在或无权限访问: $rawPath").toString(),
+                jsonResult = JSONObject().put("error", "目录超出允许访问范围: $rawPath").toString(),
                 traceArgsSummary = rawPath,
-                traceResultSummary = "目录不可访问"
+                traceResultSummary = "不可访问"
             )
         }
 
-        val children = scanner.listDirectoryChildren(dir.absolutePath, snapshotProvider())
+        // Delegate Android/data & Android/obb listing to Shizuku privileged service when available
+        val children = if (ShizukuManager.isRestrictedAndroidPath(dir.absolutePath)) {
+            val shizukuItems = runBlocking { shizukuManager.listDirectory(dir.absolutePath) }
+            if (shizukuItems.isEmpty()) {
+                return ToolExecutionOutput(
+                    jsonResult = JSONObject().put(
+                        "error",
+                        "无法直接读取 ${FormatUtils.shortenPath(dir.absolutePath, rootPath)}（Android 11+ 受限目录）。请提示用户在「应用与深度」页开启 Shizuku 授权或使用 SAF 直达扫描。"
+                    ).toString(),
+                    traceArgsSummary = FormatUtils.shortenPath(dir.absolutePath, rootPath),
+                    traceResultSummary = "需 Shizuku 授权"
+                )
+            }
+            shizukuItems
+        } else {
+            if (!dir.exists() || !dir.isDirectory) {
+                return ToolExecutionOutput(
+                    jsonResult = JSONObject().put("error", "目录不存在或无权限访问: $rawPath").toString(),
+                    traceArgsSummary = rawPath,
+                    traceResultSummary = "目录不可访问"
+                )
+            }
+            scanner.listDirectoryChildren(dir.absolutePath, snapshotProvider())
+        }
         val sorted = when (sortBy.lowercase(Locale.US)) {
             "modified" -> children.sortedByDescending { it.lastModified }
             else -> children.sortedByDescending { it.sizeBytes }
@@ -601,10 +649,113 @@ class StorageTools(
         )
     }
 
+    private fun execSocialBreakdown(args: JSONObject): ToolExecutionOutput {
+        val topPerBucket = args.optInt("top_files_per_bucket", 8).coerceIn(1, 20)
+        val snapshot = snapshotProvider()
+        val rootPath = scanner.getRootDirectory().absolutePath
+        if (snapshot == null) {
+            return ToolExecutionOutput(
+                jsonResult = JSONObject().put("note", "尚未执行全盘扫描，请先在概览页扫描存储。").toString(),
+                traceArgsSummary = "社交与下载专项",
+                traceResultSummary = "需先全盘扫描"
+            )
+        }
+        val arr = JSONArray()
+        snapshot.socialBuckets.forEach { b ->
+            val filesArr = JSONArray()
+            b.files.take(topPerBucket).forEach { f ->
+                filesArr.put(
+                    JSONObject()
+                        .put("path", FormatUtils.shortenPath(f.path, rootPath))
+                        .put("name", f.name)
+                        .put("size", FormatUtils.formatBytes(f.sizeBytes))
+                        .put("modified", FormatUtils.formatShortDate(f.lastModified))
+                )
+            }
+            arr.put(
+                JSONObject()
+                    .put("bucket", b.title)
+                    .put("total_size", FormatUtils.formatBytes(b.totalBytes))
+                    .put("file_count", b.fileCount)
+                    .put("top_files", filesArr)
+            )
+        }
+        val totalBytes = snapshot.socialBuckets.sumOf { it.totalBytes }
+        return ToolExecutionOutput(
+            jsonResult = JSONObject().put("buckets", arr).put("total_size", FormatUtils.formatBytes(totalBytes)).toString(),
+            traceArgsSummary = "微信/QQ/录屏/下载",
+            traceResultSummary = "${arr.length()} 类 · 共 ${FormatUtils.formatBytes(totalBytes)}"
+        )
+    }
+
+    private fun execScanAndroidData(args: JSONObject): ToolExecutionOutput {
+        val limit = args.optInt("limit", 20).coerceIn(1, 50)
+        val rootPath = scanner.getRootDirectory().absolutePath
+        val cached = androidDataProvider()
+        val result = cached ?: runBlocking { shizukuManager.scanAndroidData().getOrNull() }
+
+        if (result == null) {
+            return ToolExecutionOutput(
+                jsonResult = JSONObject().put(
+                    "note",
+                    "当前无法直扫 Android/data（Shizuku 状态：${shizukuManager.getStatus().label}）。请提示用户前往「应用与深度」页：1) 安装并开启 Shizuku 无线调试并授权给智清 AI（免 Root，Android 11-15 通用）；或 2) 使用该页的「SAF 直达 Android/data 子目录」按钮。"
+                ).toString(),
+                traceArgsSummary = "Android/data",
+                traceResultSummary = shizukuManager.getStatus().label
+            )
+        }
+
+        val pkgArr = JSONArray()
+        result.packages.take(limit).forEach { p ->
+            val cleanArr = JSONArray()
+            p.cleanableDirs.forEach { cd ->
+                cleanArr.put(
+                    JSONObject()
+                        .put("path", FormatUtils.shortenPath(cd.path, rootPath))
+                        .put("size", FormatUtils.formatBytes(cd.sizeBytes))
+                        .put("reason", cd.reason)
+                )
+            }
+            pkgArr.put(
+                JSONObject()
+                    .put("app_name", p.appName)
+                    .put("package", p.packageName)
+                    .put("path", FormatUtils.shortenPath(p.path, rootPath))
+                    .put("total_size", FormatUtils.formatBytes(p.totalBytes))
+                    .put("cache_size", FormatUtils.formatBytes(p.cacheBytes))
+                    .put("is_uninstalled_residual", p.isUninstalledResidual)
+                    .put("cleanable_dirs", cleanArr)
+            )
+        }
+        val largeArr = JSONArray()
+        result.largeFiles.take(15).forEach { f ->
+            largeArr.put(
+                JSONObject()
+                    .put("app_name", f.appName)
+                    .put("path", FormatUtils.shortenPath(f.path, rootPath))
+                    .put("size", FormatUtils.formatBytes(f.sizeBytes))
+                    .put("in_cache", f.inCache)
+            )
+        }
+        val out = JSONObject()
+            .put("total_size", FormatUtils.formatBytes(result.totalBytes))
+            .put("total_cache_size", FormatUtils.formatBytes(result.totalCacheBytes))
+            .put("uninstalled_residual_count", result.uninstalledResiduals.size)
+            .put("packages", pkgArr)
+            .put("large_files", largeArr)
+
+        return ToolExecutionOutput(
+            jsonResult = out.toString(),
+            traceArgsSummary = "Android/data",
+            traceResultSummary = "总计 ${FormatUtils.formatBytes(result.totalBytes)}，缓存 ${FormatUtils.formatBytes(result.totalCacheBytes)}"
+        )
+    }
+
     private fun execProposeCleanup(args: JSONObject): ToolExecutionOutput {
         val itemsArr = args.optJSONArray("items") ?: JSONArray()
         val proposed = mutableListOf<CleanupItem>()
         val skipped = mutableListOf<String>()
+        val androidData = androidDataProvider()
 
         for (i in 0 until itemsArr.length()) {
             val obj = itemsArr.optJSONObject(i) ?: continue
@@ -613,8 +764,8 @@ class StorageTools(
             val reason = obj.optString("reason", "AI 建议清理").trim()
 
             val file = resolveSandboxedFile(rawPath)
-            if (file == null || !file.exists()) {
-                skipped.add("$rawPath (路径不存在)")
+            if (file == null) {
+                skipped.add("$rawPath (路径无效)")
                 continue
             }
             if (trashManager.isProtectedPath(file.absolutePath)) {
@@ -622,11 +773,28 @@ class StorageTools(
                 continue
             }
 
-            val size = if (file.isDirectory) {
+            val isAndroidData = ShizukuManager.isRestrictedAndroidPath(file.absolutePath)
+            if (!isAndroidData && !file.exists()) {
+                skipped.add("$rawPath (路径不存在)")
+                continue
+            }
+
+            val size = if (isAndroidData) {
+                val matchedPkg = androidData?.packages?.firstOrNull { it.path == file.absolutePath }
+                val matchedClean = androidData?.packages?.flatMap { it.cleanableDirs }?.firstOrNull { it.path == file.absolutePath }
+                val matchedLarge = androidData?.largeFiles?.firstOrNull { it.path == file.absolutePath }
+                matchedClean?.sizeBytes ?: matchedLarge?.sizeBytes ?: matchedPkg?.totalBytes ?: 0L
+            } else if (file.isDirectory) {
                 snapshotProvider()?.dirSizes?.get(file.absolutePath)
                     ?: file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             } else {
                 file.length()
+            }
+
+            val isDir = if (isAndroidData) {
+                androidData?.largeFiles?.none { it.path == file.absolutePath } ?: true
+            } else {
+                file.isDirectory
             }
 
             val risk = runCatching { RiskLevel.valueOf(riskStr) }.getOrDefault(RiskLevel.CAUTION)
@@ -635,7 +803,7 @@ class StorageTools(
                     path = file.absolutePath,
                     name = file.name,
                     sizeBytes = size,
-                    isDirectory = file.isDirectory,
+                    isDirectory = isDir,
                     risk = risk,
                     reason = reason,
                     source = CleanupSource.AI_AGENT,

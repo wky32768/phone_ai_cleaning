@@ -31,16 +31,80 @@ data class VisionImagePayload(
 class LlmClient {
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    /**
+     * Fetches the list of available models from the configured provider after the user fills
+     * Base URL and API Key, so they can pick models from a selector instead of typing IDs manually.
+     */
+    suspend fun fetchAvailableModels(config: AiConfig): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = config.baseUrl.trim()
+            val apiKey = config.apiKey.trim()
+            if (baseUrl.isBlank()) error("请先填写 API 地址 (Base URL)")
+            if (apiKey.isBlank()) error("请先填写 API Key")
+
+            when (config.providerType) {
+                AiProviderType.OPENAI_COMPAT -> fetchOpenAiModels(baseUrl, apiKey)
+                AiProviderType.GEMINI_NATIVE -> fetchGeminiModels(baseUrl, apiKey)
+            }
+        }
+    }
+
+    private fun fetchOpenAiModels(baseUrl: String, apiKey: String): List<String> {
+        val candidates = buildOpenAiModelsEndpoints(baseUrl)
+        var lastError = ""
+
+        for (url in candidates) {
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $apiKey")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) {
+                    val models = parseOpenAiModelsJson(body)
+                    if (models.isNotEmpty()) return models
+                    lastError = "接口返回成功但未解析到模型列表"
+                } else {
+                    lastError = extractErrorMessage(body).ifBlank { "HTTP ${resp.code}: ${resp.message}" }
+                    if (resp.code != 404) {
+                        error("拉取模型列表失败 ($lastError)")
+                    }
+                }
+            }
+        }
+        error("拉取模型列表失败 ($lastError)")
+    }
+
+    private fun fetchGeminiModels(baseUrl: String, apiKey: String): List<String> {
+        val clean = baseUrl.trimEnd('/')
+        val url = "$clean/v1beta/models?key=$apiKey&pageSize=100"
+        val req = Request.Builder().url(url).get().build()
+
+        val rawBody = httpClient.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val err = extractErrorMessage(body).ifBlank { "HTTP ${resp.code}: ${resp.message}" }
+                error("拉取 Gemini 模型列表失败 ($err)")
+            }
+            body
+        }
+        val models = parseGeminiModelsJson(rawBody)
+        if (models.isEmpty()) error("未获取到支持对话的 Gemini 模型")
+        return models
+    }
+
     suspend fun testConnection(config: AiConfig): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            if (!config.isConfigured) error("请先填写 Base URL、API Key 和模型名称")
+            if (!config.isConfigured) error("请先填写 API 地址、API Key 并选择模型")
             val response = when (config.providerType) {
                 AiProviderType.OPENAI_COMPAT -> {
                     val messages = JSONArray().put(
@@ -68,7 +132,6 @@ class LlmClient {
         messages: JSONArray,
         tools: JSONArray?
     ): LlmTurnResponse = withContext(Dispatchers.IO) {
-        val url = buildOpenAiEndpoint(config.baseUrl)
         val bodyObj = JSONObject().apply {
             put("model", model)
             put("messages", messages)
@@ -78,24 +141,41 @@ class LlmClient {
                 put("tool_choice", "auto")
             }
         }
+        val payload = bodyObj.toString()
+        val endpoints = buildOpenAiChatEndpoints(config.baseUrl)
+        var rawBody: String? = null
+        var lastError = ""
 
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer ${config.apiKey.trim()}")
-            .header("Content-Type", "application/json")
-            .post(bodyObj.toString().toRequestBody(jsonMediaType))
-            .build()
+        for (url in endpoints) {
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${config.apiKey.trim()}")
+                .header("Content-Type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
 
-        val rawBody = httpClient.newCall(request).execute().use { resp ->
-            val str = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                val errMsg = extractErrorMessage(str).ifBlank { "HTTP ${resp.code}: ${resp.message}" }
-                error("API 请求失败 ($errMsg)")
+            httpClient.newCall(request).execute().use { resp ->
+                val str = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) {
+                    rawBody = str
+                } else {
+                    val errMsg = extractErrorMessage(str).ifBlank { "HTTP ${resp.code}: ${resp.message}" }
+                    lastError = errMsg
+                    if (resp.code != 404) {
+                        val toolHint = if (tools != null && (errMsg.contains("tool", ignoreCase = true) || errMsg.contains("function", ignoreCase = true))) {
+                            "\n（提示：当前模型可能不支持工具调用，请在设置中换一个支持 Function Calling 的模型）"
+                        } else {
+                            ""
+                        }
+                        error("API 请求失败 ($errMsg)$toolHint")
+                    }
+                }
             }
-            str
+            if (rawBody != null) break
         }
 
-        val root = JSONObject(rawBody)
+        val bodyText = rawBody ?: error("API 请求失败 ($lastError)")
+        val root = JSONObject(bodyText)
         val choices = root.optJSONArray("choices") ?: error("API 响应缺少 choices 字段")
         if (choices.length() == 0) error("API 返回空 choices")
         val msg = choices.getJSONObject(0).getJSONObject("message")
@@ -251,15 +331,6 @@ class LlmClient {
         }
     }
 
-    private fun buildOpenAiEndpoint(baseUrl: String): String {
-        val clean = baseUrl.trim().trimEnd('/')
-        return if (clean.endsWith("/chat/completions")) {
-            clean
-        } else {
-            "$clean/chat/completions"
-        }
-    }
-
     private fun extractErrorMessage(body: String): String {
         return runCatching {
             val obj = JSONObject(body)
@@ -268,5 +339,83 @@ class LlmClient {
                 ?: obj.optString("message").takeIf { it.isNotBlank() }
                 ?: body.take(200)
         }.getOrDefault(body.take(200))
+    }
+
+    companion object {
+        internal fun buildOpenAiChatEndpoints(baseUrl: String): List<String> {
+            val clean = baseUrl.trim().trimEnd('/')
+            if (clean.endsWith("/chat/completions")) return listOf(clean)
+            val primary = "$clean/chat/completions"
+            val needsV1Fallback = !clean.endsWith("/v1") && !clean.endsWith("/openai") && !clean.contains("/v1/")
+            return if (needsV1Fallback) listOf(primary, "$clean/v1/chat/completions") else listOf(primary)
+        }
+
+        internal fun buildOpenAiModelsEndpoints(baseUrl: String): List<String> {
+            val clean = baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions").trimEnd('/')
+            val primary = "$clean/models"
+            val needsV1Fallback = !clean.endsWith("/v1") && !clean.endsWith("/openai") && !clean.contains("/v1/")
+            return if (needsV1Fallback) listOf(primary, "$clean/v1/models") else listOf(primary)
+        }
+
+        internal fun parseOpenAiModelsJson(rawJson: String): List<String> {
+            val result = LinkedHashSet<String>()
+            runCatching {
+                val root = JSONObject(rawJson)
+                val data = root.optJSONArray("data") ?: root.optJSONArray("models")
+                if (data != null) {
+                    for (i in 0 until data.length()) {
+                        val item = data.opt(i)
+                        val id = when (item) {
+                            is JSONObject -> item.optString("id").ifBlank { item.optString("name") }
+                            is String -> item
+                            else -> ""
+                        }.trim().removePrefix("models/")
+                        if (id.isNotBlank() && !isNonChatModel(id)) {
+                            result.add(id)
+                        }
+                    }
+                }
+            }
+            return result.sorted()
+        }
+
+        internal fun parseGeminiModelsJson(rawJson: String): List<String> {
+            val result = LinkedHashSet<String>()
+            runCatching {
+                val root = JSONObject(rawJson)
+                val models = root.optJSONArray("models") ?: return emptyList()
+                for (i in 0 until models.length()) {
+                    val obj = models.optJSONObject(i) ?: continue
+                    val methods = obj.optJSONArray("supportedGenerationMethods")
+                    var supportsGenerate = methods == null
+                    if (methods != null) {
+                        for (j in 0 until methods.length()) {
+                            if (methods.optString(j) == "generateContent") {
+                                supportsGenerate = true
+                                break
+                            }
+                        }
+                    }
+                    if (!supportsGenerate) continue
+                    val id = obj.optString("name").removePrefix("models/").trim()
+                    if (id.isNotBlank() && !isNonChatModel(id)) {
+                        result.add(id)
+                    }
+                }
+            }
+            return result.sorted()
+        }
+
+        private fun isNonChatModel(id: String): Boolean {
+            val lower = id.lowercase()
+            return lower.contains("embedding") ||
+                lower.contains("whisper") ||
+                lower.contains("tts") ||
+                lower.contains("dall-e") ||
+                lower.contains("moderation") ||
+                lower.contains("rerank") ||
+                lower.startsWith("bge-") ||
+                lower.startsWith("text-embedding")
+        }
     }
 }

@@ -24,24 +24,44 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Extract App Version
+        id: ver
+        run: |
+          VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n 1)
+          echo "version=${VER:-1.0.0}" >> "$GITHUB_OUTPUT"
+          echo "Detected version: ${VER:-1.0.0}"
+
       - name: Run Unit Tests & Build Debug APK
         run: ./gradlew testDebugUnitTest assembleDebug
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CleanMindAI-debug-apk
+          name: CleanMindAI-v${{ steps.ver.outputs.version }}-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Publish Latest Release with APK
+      - name: Publish Versioned GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VER: ${{ steps.ver.outputs.version }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk CleanMindAI-debug.apk
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest CleanMindAI-debug.apk --clobber
+          TAG="v${APP_VER}"
+          VERSIONED_APK="CleanMindAI-${TAG}.apk"
+          LATEST_APK="CleanMindAI-latest.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "${VERSIONED_APK}"
+          cp app/build/outputs/apk/debug/app-debug.apk "${LATEST_APK}"
+
+          NOTES="智清 AI (CleanMind AI) ${TAG} 自动构建安装包。
+
+          - 手机端直接点击下方 \`${VERSIONED_APK}\` 或 \`${LATEST_APK}\` 即可下载安装
+          - 自 v1.2.0 起使用固定开发签名，后续新版可直接覆盖更新，保留 API 配置与设置"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${VERSIONED_APK}" "${LATEST_APK}" --clobber
+            gh release edit "${TAG}" --latest --notes "${NOTES}"
           else
-            gh release create latest CleanMindAI-debug.apk \
-              --title "智清 AI (CleanMind AI) 最新安装包" \
-              --notes "自动构建的 Android 安装包，手机浏览器直接点击下方 CleanMindAI-debug.apk 即可下载安装。"
+            gh release create "${TAG}" "${VERSIONED_APK}" "${LATEST_APK}" \
+              --title "智清 AI ${TAG}" \
+              --latest \
+              --notes "${NOTES}"
           fi

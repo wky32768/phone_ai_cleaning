@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.cleanmind.ai.BuildConfig
 import com.cleanmind.ai.ai.AiCleanupAgent
 import com.cleanmind.ai.ai.LlmClient
 import com.cleanmind.ai.ai.StorageTools
@@ -22,18 +23,24 @@ import com.cleanmind.ai.model.ScanProgress
 import com.cleanmind.ai.model.ScanSnapshot
 import com.cleanmind.ai.model.TrashEntry
 import com.cleanmind.ai.model.VisionAnalysisItem
+import com.cleanmind.ai.shizuku.AndroidDataScanResult
+import com.cleanmind.ai.shizuku.ShizukuManager
+import com.cleanmind.ai.shizuku.ShizukuStatus
 import com.cleanmind.ai.storage.AppStorageAnalyzer
 import com.cleanmind.ai.storage.PermissionHealth
 import com.cleanmind.ai.storage.SafDirectoryScanner
 import com.cleanmind.ai.storage.SafScanResult
 import com.cleanmind.ai.storage.StorageScanner
+import com.cleanmind.ai.util.AppUpdateChecker
 import com.cleanmind.ai.util.FormatUtils
+import com.cleanmind.ai.util.UpdateInfo
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
 import java.io.File
 
 enum class DashboardSubView {
@@ -41,6 +48,7 @@ enum class DashboardSubView {
     LARGE_FILES,
     DUPLICATES,
     JUNK_AND_APKS,
+    SOCIAL_RADAR,
     FOLDER_TREE
 }
 
@@ -58,8 +66,17 @@ data class MainUiState(
     val currentBrowsePath: String = "/storage/emulated/0",
     val currentBrowseItems: List<FileNode> = emptyList(),
 
-    // AI Config & Agent
+    // App Version & Update Checker
+    val appVersionLabel: String = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+    val isCheckingUpdate: Boolean = false,
+    val updateInfo: UpdateInfo? = null,
+    val updateStatusMessage: String? = null,
+
+    // AI Config, Model Picker & Agent
     val aiConfig: AiConfig = AiConfig(),
+    val availableModels: List<String> = emptyList(),
+    val isFetchingModels: Boolean = false,
+    val modelsFetchMessage: String? = null,
     val isTestingConnection: Boolean = false,
     val connectionTestMessage: String? = null,
     val chatMessages: List<ChatMessage> = emptyList(),
@@ -74,10 +91,16 @@ data class MainUiState(
     val visionResults: List<VisionAnalysisItem> = emptyList(),
     val visionError: String? = null,
 
-    // App Storage & SAF Deep Scan
+    // App Storage Ranking, Shizuku Android/data & SAF Deep Scan
     val appList: List<AppStorageInfo> = emptyList(),
     val isLoadingApps: Boolean = false,
     val includeSystemApps: Boolean = false,
+    val appRankingDiagnostic: String? = null,
+    val appRankingHasFullStats: Boolean = false,
+    val shizukuStatus: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
+    val isScanningAndroidData: Boolean = false,
+    val androidDataResult: AndroidDataScanResult? = null,
+    val androidDataError: String? = null,
     val isScanningSaf: Boolean = false,
     val safScanResult: SafScanResult? = null,
 
@@ -88,7 +111,16 @@ data class MainUiState(
 
     // One-shot toast/snackbar message
     val snackbarMessage: String? = null
-)
+) {
+    val queuedPaths: Set<String>
+        get() = cleanupQueue.mapTo(HashSet()) { it.path }
+
+    val selectedQueueCount: Int
+        get() = cleanupQueue.count { it.selected }
+
+    val selectedQueueBytes: Long
+        get() = cleanupQueue.filter { it.selected }.sumOf { it.sizeBytes }
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -96,13 +128,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepo = SettingsRepository(application)
     val trashManager = TrashManager(application)
     val appAnalyzer = AppStorageAnalyzer(application)
+    val shizukuManager = ShizukuManager(application)
     private val safScanner = SafDirectoryScanner(application)
     private val llmClient = LlmClient()
+    private val updateChecker = AppUpdateChecker()
 
     private val _uiState = MutableStateFlow(
         MainUiState(
             permissionHealth = appAnalyzer.getPermissionHealth(),
+            shizukuStatus = shizukuManager.getStatus(),
             aiConfig = settingsRepo.loadConfig(),
+            availableModels = settingsRepo.loadCachedModels(),
             currentBrowsePath = scanner.getRootDirectory().absolutePath
         )
     )
@@ -111,8 +147,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val storageTools = StorageTools(
         scanner = scanner,
         trashManager = trashManager,
+        shizukuManager = shizukuManager,
         snapshotProvider = { _uiState.value.snapshot },
-        appsProvider = { _uiState.value.appList }
+        appsProvider = { _uiState.value.appList },
+        androidDataProvider = { _uiState.value.androidDataResult }
     )
     private val aiAgent = AiCleanupAgent(llmClient, storageTools)
     private val visionCleaner = VisionPhotoCleaner(llmClient)
@@ -121,20 +159,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var agentJob: Job? = null
     private var visionJob: Job? = null
 
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        refreshShizukuStatus()
+        if (shizukuManager.getStatus() == ShizukuStatus.READY) {
+            scanAndroidData()
+        }
+    }
+
     init {
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
         refreshAllOnResume()
+        checkForAppUpdate(silent = true)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
+        shizukuManager.unbind()
     }
 
     fun refreshAllOnResume() {
         val health = appAnalyzer.getPermissionHealth()
-        _uiState.update { it.copy(permissionHealth = health) }
+        val shizukuStatus = shizukuManager.getStatus()
+        _uiState.update { it.copy(permissionHealth = health, shizukuStatus = shizukuStatus) }
         loadTrash()
-        if (health.hasUsageStatsAccess && _uiState.value.appList.isEmpty()) {
+        if (_uiState.value.appList.isEmpty() && !_uiState.value.isLoadingApps) {
             loadApps()
         }
         if (health.hasAllFilesAccess && _uiState.value.snapshot == null && !_uiState.value.scanProgress.isScanning) {
             startFullScan()
         }
+    }
+
+    fun refreshShizukuStatus() {
+        _uiState.update { it.copy(shizukuStatus = shizukuManager.getStatus()) }
+    }
+
+    fun requestShizukuPermission() {
+        shizukuManager.requestPermission()
     }
 
     fun consumeSnackbar() {
@@ -143,6 +205,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun showSnackbar(msg: String) {
         _uiState.update { it.copy(snackbarMessage = msg) }
+    }
+
+    // ==================== Update Checker ====================
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        if (_uiState.value.isCheckingUpdate) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isCheckingUpdate = true,
+                    updateStatusMessage = if (silent) it.updateStatusMessage else "正在检查 GitHub 最新版本..."
+                )
+            }
+            val result = updateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
+            result.fold(
+                onSuccess = { info ->
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateInfo = info,
+                            updateStatusMessage = if (info.hasUpdate) {
+                                "发现新版本 ${info.latestVersion}（当前 v${info.currentVersion}）"
+                            } else if (!silent) {
+                                "当前已是最新版本 v${info.currentVersion}"
+                            } else {
+                                null
+                            }
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateStatusMessage = if (silent) null else "检查更新失败：${err.message}"
+                        )
+                    }
+                }
+            )
+        }
     }
 
     // ==================== Storage Scan & Browse ====================
@@ -188,6 +290,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun browseDirectory(path: String) {
+        val isRestricted = ShizukuManager.isRestrictedAndroidPath(path)
+        if (isRestricted) {
+            viewModelScope.launch {
+                val items = shizukuManager.listDirectory(path)
+                _uiState.update {
+                    it.copy(
+                        dashboardSubView = DashboardSubView.FOLDER_TREE,
+                        currentBrowsePath = path,
+                        currentBrowseItems = items,
+                        snackbarMessage = if (items.isEmpty()) "该 Android/data 目录为空或需先授权 Shizuku" else null
+                    )
+                }
+            }
+            return
+        }
         val items = scanner.listDirectoryChildren(path, _uiState.value.snapshot)
         _uiState.update {
             it.copy(
@@ -213,12 +330,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return scanner.exportDiagnosticReport(snapshot, _uiState.value.appList)
     }
 
-    // ==================== AI Config & Agent ====================
+    // ==================== Shizuku Android/data Deep Scanner ====================
+
+    fun scanAndroidData() {
+        if (_uiState.value.isScanningAndroidData) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningAndroidData = true,
+                    androidDataError = null,
+                    shizukuStatus = shizukuManager.getStatus()
+                )
+            }
+            val res = shizukuManager.scanAndroidData()
+            res.fold(
+                onSuccess = { data ->
+                    _uiState.update {
+                        it.copy(
+                            isScanningAndroidData = false,
+                            androidDataResult = data,
+                            snackbarMessage = "Android/data 扫描完成：共 ${data.packages.size} 个应用目录 (${FormatUtils.formatBytes(data.totalBytes)})"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isScanningAndroidData = false,
+                            androidDataError = err.message ?: "Android/data 扫描失败"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    // ==================== AI Config, Models & Agent ====================
+
+    fun fetchAvailableModels(config: AiConfig, onFetched: (List<String>) -> Unit = {}) {
+        if (_uiState.value.isFetchingModels) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isFetchingModels = true,
+                    modelsFetchMessage = "正在从 API 拉取可用模型列表..."
+                )
+            }
+            val result = llmClient.fetchAvailableModels(config)
+            result.fold(
+                onSuccess = { models ->
+                    settingsRepo.saveCachedModels(models)
+                    _uiState.update {
+                        it.copy(
+                            isFetchingModels = false,
+                            availableModels = models,
+                            modelsFetchMessage = "已获取 ${models.size} 个可用模型，请在下方直接选择"
+                        )
+                    }
+                    onFetched(models)
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isFetchingModels = false,
+                            modelsFetchMessage = "拉取失败：${err.message}"
+                        )
+                    }
+                }
+            )
+        }
+    }
 
     fun saveAiConfig(config: AiConfig) {
         settingsRepo.saveConfig(config)
         _uiState.update { it.copy(aiConfig = config, connectionTestMessage = null) }
-        showSnackbar("AI 配置已保存")
+        showSnackbar("AI 配置已保存（当前模型：${config.modelName}）")
     }
 
     fun testAiConnection(config: AiConfig) {
@@ -373,7 +559,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addSelectedVisionPhotosToQueue() {
         val selected = _uiState.value.visionResults.filter { it.selected }
         if (selected.isEmpty()) {
-            showSnackbar("请先勾选需要清理的照片")
+            showSnackbar("请先勾选需要删除的照片")
             return
         }
         val items = selected.map { v ->
@@ -396,8 +582,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadApps(includeSystem: Boolean = _uiState.value.includeSystemApps) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingApps = true, includeSystemApps = includeSystem) }
-            val apps = appAnalyzer.loadAppStorageRanking(includeSystemApps = includeSystem)
-            _uiState.update { it.copy(appList = apps, isLoadingApps = false) }
+            val result = appAnalyzer.loadAppStorageRanking(includeSystemApps = includeSystem)
+            _uiState.update {
+                it.copy(
+                    appList = result.apps,
+                    appRankingDiagnostic = result.diagnosticHint,
+                    appRankingHasFullStats = result.hasFullStatsAccess,
+                    permissionHealth = appAnalyzer.getPermissionHealth(),
+                    isLoadingApps = false
+                )
+            }
         }
     }
 
@@ -434,6 +628,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== Cleanup Queue & Trash ====================
 
+    fun toggleItemInCleanupQueue(item: CleanupItem) {
+        val current = _uiState.value.cleanupQueue
+        if (current.any { it.path == item.path }) {
+            _uiState.update { it.copy(cleanupQueue = current.filterNot { q -> q.path == item.path }) }
+        } else {
+            if (trashManager.isProtectedPath(item.path)) {
+                showSnackbar("安全保护：禁止直接删除核心根目录 ${item.name}")
+                return
+            }
+            _uiState.update { it.copy(cleanupQueue = current + item.copy(selected = true)) }
+        }
+    }
+
+    fun toggleNodeInQueue(node: FileNode, risk: RiskLevel, reason: String, source: CleanupSource) {
+        toggleItemInCleanupQueue(
+            CleanupItem(
+                path = node.path,
+                name = node.name,
+                sizeBytes = node.sizeBytes,
+                isDirectory = node.isDirectory,
+                risk = risk,
+                reason = reason,
+                source = source,
+                selected = true
+            )
+        )
+    }
+
     fun addItemsToCleanupQueue(newItems: List<CleanupItem>) {
         if (newItems.isEmpty()) return
         val existingMap = _uiState.value.cleanupQueue.associateBy { it.path }.toMutableMap()
@@ -441,31 +663,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         for (item in newItems) {
             if (trashManager.isProtectedPath(item.path)) continue
             if (!existingMap.containsKey(item.path)) {
-                existingMap[item.path] = item
+                existingMap[item.path] = item.copy(selected = true)
                 addedCount++
             }
         }
         _uiState.update { it.copy(cleanupQueue = existingMap.values.toList()) }
         showSnackbar(
-            if (addedCount > 0) "已加入 $addedCount 项到清理清单，请前往「清单」确认执行"
-            else "所选项目已在清理清单中"
-        )
-    }
-
-    fun addNodeToQueue(node: FileNode, risk: RiskLevel, reason: String, source: CleanupSource) {
-        addItemsToCleanupQueue(
-            listOf(
-                CleanupItem(
-                    path = node.path,
-                    name = node.name,
-                    sizeBytes = node.sizeBytes,
-                    isDirectory = node.isDirectory,
-                    risk = risk,
-                    reason = reason,
-                    source = source,
-                    selected = true
-                )
-            )
+            if (addedCount > 0) "已标红 $addedCount 项待删，点击底部「待删」确认删除"
+            else "所选项目均已标红在清理清单中"
         )
     }
 
@@ -498,10 +703,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun executeSelectedCleanup(moveToTrash: Boolean) {
         val selected = _uiState.value.cleanupQueue.filter { it.selected }
         if (selected.isEmpty() || _uiState.value.isExecutingCleanup) return
+        val hadAndroidData = selected.any { ShizukuManager.isRestrictedAndroidPath(it.path) }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isExecutingCleanup = true) }
-            val result = trashManager.executeCleanup(selected, moveToTrash)
+            val result = trashManager.executeCleanup(
+                items = selected,
+                moveToTrash = moveToTrash,
+                shizukuDelete = { path -> shizukuManager.deletePath(path) }
+            )
             val selectedPaths = selected.map { it.path }.toSet()
             val updatedTrash = trashManager.loadTrashEntries()
             _uiState.update { state ->
@@ -510,14 +720,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     cleanupQueue = state.cleanupQueue.filterNot { it.path in selectedPaths },
                     trashEntries = updatedTrash,
                     snackbarMessage = buildString {
-                        append(if (moveToTrash) "已移入安全回收站 " else "已彻底清理 ")
+                        append(if (moveToTrash) "已移入回收站 " else "已彻底删除 ")
                         append("${result.succeeded} 项，释放 ${FormatUtils.formatBytes(result.freedBytes)}")
                         if (result.failed > 0) append("（${result.failed} 项失败）")
                     }
                 )
             }
-            // Refresh storage snapshot asynchronously after cleanup
             startFullScan()
+            if (hadAndroidData && shizukuManager.getStatus() == ShizukuStatus.READY) {
+                scanAndroidData()
+            }
         }
     }
 

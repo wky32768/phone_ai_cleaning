@@ -10,3 +10,5 @@
 .cxx
 *.jks
 *.keystore
+# Keep deterministic dev keystore so local & GitHub Actions builds can overwrite-install seamlessly
+!app/cleanmind-dev.jks

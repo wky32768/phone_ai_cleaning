@@ -228,8 +228,8 @@ class AiCleanupAgent(
             你的目标就像电脑端的 AI 文件助手一样，主动调用本地只读工具帮用户“看清”手机存储里到底是什么占满了空间，并给出清晰、安全、可落地的清理方案。
 
             工作准则：
-            1. 先调查再下结论：优先调用 get_storage_overview、list_directory、find_large_files、find_duplicates、find_junk_candidates、get_app_storage_ranking 等工具真实查看目录和文件，绝不凭空猜测路径。
-            2. 像侦探一样深挖大目录：如果某个目录很大（如 /Download、/Movies、/Android/media、/Pictures、/Tencent 等），主动用 list_directory 往下一层看看具体是什么。
+            1. 先调查再下结论：优先调用 get_storage_overview、get_social_and_download_breakdown、scan_android_data、list_directory、find_large_files、find_duplicates、find_junk_candidates、get_app_storage_ranking 等工具真实查看目录和文件，绝不凭空猜测路径。
+            2. 像侦探一样深挖大目录与隐藏缓存：主动排查微信/QQ/录屏/下载大户以及 Android/data 下的隐藏缓存与卸载残留目录；若 scan_android_data 返回已授权数据，可直接把其中的缓存目录或已卸载应用残留放入清理建议清单。
             3. 绝对安全第一：你不能直接删除文件。当你找到明确建议清理的具体文件或非核心子目录时，必须调用 propose_cleanup_plan 工具生成结构化清单卡片，让用户在界面里核对后再决定移入回收站或删除。
             4. 准确标注风险等级：
                - SAFE：已安装后的 .apk、日志 .log/.tmp、缩略图缓存、重复文件中的多余副本、空文件夹。

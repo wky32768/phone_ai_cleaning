@@ -13,6 +13,7 @@ import com.cleanmind.ai.model.JunkKind
 import com.cleanmind.ai.model.RiskLevel
 import com.cleanmind.ai.model.ScanProgress
 import com.cleanmind.ai.model.ScanSnapshot
+import com.cleanmind.ai.model.SocialAppBucket
 import com.cleanmind.ai.model.StorageOverview
 import com.cleanmind.ai.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,7 @@ class StorageScanner {
 
         val dirSizes = HashMap<String, Long>()
         val dirFileCounts = HashMap<String, Int>()
+        val visitedCanonicalDirs = HashSet<String>()
         val allFiles = ArrayList<FileNode>(4096)
         val junkCandidates = ArrayList<JunkCandidate>()
         val screenshots = ArrayList<FileNode>()
@@ -77,6 +79,12 @@ class StorageScanner {
 
             // Skip our own recycle bin
             if (dir.name == TrashManager.TRASH_DIR_NAME) {
+                return 0L to 0
+            }
+
+            // Symlink cycle guard
+            val canonical = runCatching { dir.canonicalPath }.getOrDefault(dirPath)
+            if (!visitedCanonicalDirs.add(canonical)) {
                 return 0L to 0
             }
 
@@ -263,6 +271,9 @@ class StorageScanner {
         // Stage 3: Detect burst / similar-timestamp photos (within 6 seconds of each other)
         val burstPhotos = detectBurstPhotos(allCameraImages)
 
+        // Stage 4: Group Chinese phone space hogs (WeChat / QQ / Screen Recordings / Downloads & Netdisk / Short Video & Telegram)
+        val socialBuckets = buildSocialBuckets(allFiles)
+
         // Top-level directories sorted by total subtree size
         val topDirs = (root.listFiles() ?: emptyArray())
             .filter { it.isDirectory && it.name != TrashManager.TRASH_DIR_NAME }
@@ -315,6 +326,7 @@ class StorageScanner {
             largeFiles = largeFiles,
             duplicates = duplicates,
             junkCandidates = junkCandidates.sortedByDescending { it.sizeBytes },
+            socialBuckets = socialBuckets,
             screenshots = screenshots.sortedByDescending { it.lastModified },
             largePhotos = largePhotos.sortedByDescending { it.sizeBytes },
             burstPhotos = burstPhotos,
@@ -486,6 +498,32 @@ class StorageScanner {
         return result.toList()
     }
 
+    private fun buildSocialBuckets(allFiles: List<FileNode>): List<SocialAppBucket> {
+        val grouped = LinkedHashMap<String, MutableList<FileNode>>()
+        for (node in allFiles) {
+            val bucketId = classifySocialBucket(node.path) ?: continue
+            grouped.getOrPut(bucketId) { mutableListOf() }.add(node)
+        }
+        val meta = mapOf(
+            "wechat" to ("微信保存的文件与媒体" to "Download/WeiXin、Pictures/WeiXin、MicroMsg 等"),
+            "qq" to ("QQ 接收的文件与图片" to "QQfile_recv、Download/QQ、Pictures/QQ 等"),
+            "screenrecord" to ("手机录屏视频" to "ScreenRecorder / ScreenRecord 等超大录屏"),
+            "short_video" to ("短视频与 Telegram 媒体" to "抖音、B站、快手、小红书、Telegram 保存的视频/图片"),
+            "downloads" to ("浏览器与网盘下载目录" to "Download、夸克、百度网盘、UC 浏览器下载内容")
+        )
+        return grouped.map { (id, files) ->
+            val (title, subtitle) = meta[id] ?: (id to "")
+            SocialAppBucket(
+                id = id,
+                title = title,
+                subtitle = subtitle,
+                totalBytes = files.sumOf { it.sizeBytes },
+                fileCount = files.size,
+                files = files.sortedByDescending { it.sizeBytes }.take(120)
+            )
+        }.filter { it.totalBytes > 0L }.sortedByDescending { it.totalBytes }
+    }
+
     fun exportDiagnosticReport(
         snapshot: ScanSnapshot,
         apps: List<AppStorageInfo>
@@ -565,6 +603,19 @@ class StorageScanner {
                 lower in ARCHIVE_EXTENSIONS -> FileCategory.ARCHIVE
                 lower in LOG_TEMP_EXTENSIONS || path.lowercase(Locale.US).contains("/cache/") -> FileCategory.CACHE_LOG
                 else -> FileCategory.OTHER
+            }
+        }
+
+        fun classifySocialBucket(path: String): String? {
+            val p = path.lowercase(Locale.US)
+            return when {
+                p.contains("/weixin/") || p.contains("/wechat/") || p.contains("micromsg") || p.contains("com.tencent.mm") -> "wechat"
+                p.contains("qqfile_recv") || p.contains("/qq/") || p.contains("/qq_images/") || p.contains("mobileqq") -> "qq"
+                p.contains("screenrecord") || p.contains("screen_record") || p.contains("screenrecorder") || p.contains("录屏") -> "screenrecord"
+                p.contains("/telegram/") || p.contains("/bilibili/") || p.contains("/douyin/") || p.contains("/aweme/") ||
+                    p.contains("/kuaishou/") || p.contains("/xhs/") || p.contains("/rednote/") -> "short_video"
+                p.contains("/download/") || p.contains("/quark/") || p.contains("/baidunetdisk/") || p.contains("/ucdownloads/") -> "downloads"
+                else -> null
             }
         }
     }
