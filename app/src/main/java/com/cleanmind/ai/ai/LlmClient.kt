@@ -180,10 +180,7 @@ class LlmClient {
         if (choices.length() == 0) error("API 返回空 choices")
         val msg = choices.getJSONObject(0).getJSONObject("message")
 
-        val content = when {
-            msg.isNull("content") -> ""
-            else -> msg.optString("content", "")
-        }
+        val content = extractOpenAiMessageContent(msg)
 
         val toolCalls = mutableListOf<LlmToolCall>()
         val tcArr = msg.optJSONArray("tool_calls")
@@ -191,11 +188,17 @@ class LlmClient {
             for (i in 0 until tcArr.length()) {
                 val tc = tcArr.getJSONObject(i)
                 val fn = tc.getJSONObject("function")
+                val rawArgs = fn.opt("arguments")
+                val argsString = when (rawArgs) {
+                    is JSONObject -> rawArgs.toString()
+                    is String -> rawArgs.ifBlank { "{}" }
+                    else -> "{}"
+                }
                 toolCalls.add(
                     LlmToolCall(
                         id = tc.optString("id", "call_$i"),
                         name = fn.getString("name"),
-                        argumentsJson = fn.optString("arguments", "{}")
+                        argumentsJson = argsString
                     )
                 )
             }
@@ -329,6 +332,24 @@ class LlmClient {
                 callGeminiGenerate(config, model, systemInstruction = systemPrompt, contents = contents, functionDeclarations = null).textContent
             }
         }
+    }
+
+    private fun extractOpenAiMessageContent(msg: JSONObject): String {
+        val raw = msg.opt("content")
+        val text = when (raw) {
+            is String -> raw
+            is JSONArray -> buildString {
+                for (i in 0 until raw.length()) {
+                    val part = raw.optJSONObject(i) ?: continue
+                    val t = part.optString("text", "")
+                    if (t.isNotEmpty()) append(t)
+                }
+            }
+            else -> ""
+        }
+        if (text.isNotBlank()) return text
+        // Fallback for reasoning-only relays
+        return msg.optString("reasoning_content", "")
     }
 
     private fun extractErrorMessage(body: String): String {

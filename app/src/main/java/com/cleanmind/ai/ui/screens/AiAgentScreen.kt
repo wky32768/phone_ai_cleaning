@@ -64,6 +64,7 @@ import com.cleanmind.ai.model.ChatRole
 import com.cleanmind.ai.model.CleanupItem
 import com.cleanmind.ai.model.RiskLevel
 import com.cleanmind.ai.ui.MainUiState
+import com.cleanmind.ai.ui.components.MarkdownText
 import com.cleanmind.ai.ui.theme.CautionAmber
 import com.cleanmind.ai.ui.theme.DangerRed
 import com.cleanmind.ai.ui.theme.SafeGreen
@@ -71,7 +72,7 @@ import com.cleanmind.ai.util.FormatUtils
 
 private val QUICK_PROMPTS = listOf(
     "全面体检：帮我查清手机里什么最占空间，列出安全可删的清理清单",
-    "深度排查 Download 目录和冗余 APK 安装包",
+    "深扫 Android/data 和微信/QQ/录屏，找出最占空间的隐藏缓存和卸载残留",
     "帮我找所有重复文件和超大视频，告诉我哪些可以安全清理",
     "分析已安装 App 的数据和缓存占用，给出瘦身建议"
 )
@@ -326,13 +327,20 @@ private fun ChatBubbleCard(
                     }
                 }
 
-                // Selectable message text so users can copy paths or advice
+                // Selectable rendered Markdown for AI replies, plain text for user
                 SelectionContainer {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                    )
+                    if (isUser) {
+                        Text(
+                            text = message.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        MarkdownText(
+                            markdown = message.content,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
 
                 // Proposed cleanup plan card with red mark toggle

@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -96,6 +99,7 @@ fun SettingsDialog(
     var showApiKey by remember { mutableStateOf(false) }
     var pickerTarget by remember { mutableStateOf<ModelPickerTarget?>(null) }
     var allowManualModelInput by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
 
     fun currentConfig() = AiConfig(
         providerType = providerType,
@@ -105,6 +109,20 @@ fun SettingsDialog(
         visionModelName = visionModelName.trim(),
         maxToolSteps = maxSteps.toInt()
     )
+
+    // Auto-fetch models when opening Settings if API Key is already configured and cache is empty
+    LaunchedEffect(Unit) {
+        if (availableModels.isEmpty() && baseUrl.isNotBlank() && apiKey.isNotBlank() && !isFetchingModels) {
+            onFetchModels(currentConfig()) { fetched ->
+                if (fetched.isNotEmpty() && modelName.isBlank()) {
+                    modelName = pickBestDefaultChatModel(fetched)
+                    if (visionModelName.isBlank()) {
+                        visionModelName = pickBestDefaultVisionModel(fetched, fallback = modelName)
+                    }
+                }
+            }
+        }
+    }
 
     fun triggerFetchAndAutoSelect(openPickerAfter: ModelPickerTarget? = null) {
         onFetchModels(currentConfig()) { fetched ->
@@ -391,11 +409,18 @@ fun SettingsDialog(
                     }
 
                     if (updateInfo?.hasUpdate == true) {
-                        FilledTonalButton(
-                            onClick = { onOpenDownloadUrl(updateInfo.apkDownloadUrl) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("立即下载更新 ${updateInfo.latestVersion} (支持直接覆盖安装)")
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = { onOpenDownloadUrl(updateInfo.apkDownloadUrl) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("下载 ${updateInfo.latestVersion}")
+                            }
+                            OutlinedButton(
+                                onClick = { clipboard.setText(AnnotatedString(updateInfo.apkDownloadUrl)) }
+                            ) {
+                                Text("复制链接")
+                            }
                         }
                     } else {
                         TextButton(

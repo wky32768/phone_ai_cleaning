@@ -11,7 +11,6 @@ import com.cleanmind.ai.shizuku.AndroidDataScanResult
 import com.cleanmind.ai.shizuku.ShizukuManager
 import com.cleanmind.ai.storage.StorageScanner
 import com.cleanmind.ai.util.FormatUtils
-import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -219,7 +218,7 @@ class StorageTools(
         }
     }
 
-    fun execute(toolName: String, argsJson: String): ToolExecutionOutput {
+    suspend fun execute(toolName: String, argsJson: String): ToolExecutionOutput {
         val args = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
         return when (toolName) {
             "get_storage_overview" -> execStorageOverview()
@@ -306,7 +305,7 @@ class StorageTools(
         )
     }
 
-    private fun execListDirectory(args: JSONObject): ToolExecutionOutput {
+    private suspend fun execListDirectory(args: JSONObject): ToolExecutionOutput {
         val rawPath = args.optString("path", "/")
         val sortBy = args.optString("sort_by", "size")
         val limit = args.optInt("limit", 30).coerceIn(1, 60)
@@ -323,7 +322,7 @@ class StorageTools(
 
         // Delegate Android/data & Android/obb listing to Shizuku privileged service when available
         val children = if (ShizukuManager.isRestrictedAndroidPath(dir.absolutePath)) {
-            val shizukuItems = runBlocking { shizukuManager.listDirectory(dir.absolutePath) }
+            val shizukuItems = shizukuManager.listDirectory(dir.absolutePath)
             if (shizukuItems.isEmpty()) {
                 return ToolExecutionOutput(
                     jsonResult = JSONObject().put(
@@ -688,11 +687,11 @@ class StorageTools(
         )
     }
 
-    private fun execScanAndroidData(args: JSONObject): ToolExecutionOutput {
+    private suspend fun execScanAndroidData(args: JSONObject): ToolExecutionOutput {
         val limit = args.optInt("limit", 20).coerceIn(1, 50)
         val rootPath = scanner.getRootDirectory().absolutePath
         val cached = androidDataProvider()
-        val result = cached ?: runBlocking { shizukuManager.scanAndroidData().getOrNull() }
+        val result = cached ?: shizukuManager.scanAndroidData().getOrNull()
 
         if (result == null) {
             return ToolExecutionOutput(
@@ -797,17 +796,29 @@ class StorageTools(
                 file.isDirectory
             }
 
-            val risk = runCatching { RiskLevel.valueOf(riskStr) }.getOrDefault(RiskLevel.CAUTION)
+            val matchedPkgRoot = if (isAndroidData) {
+                androidData?.packages?.firstOrNull { it.path == file.absolutePath }
+            } else {
+                null
+            }
+            val isInstalledPkgRoot = matchedPkgRoot != null && !matchedPkgRoot.isUninstalledResidual
+            val parsedRisk = runCatching { RiskLevel.valueOf(riskStr) }.getOrDefault(RiskLevel.CAUTION)
+            val finalRisk = if (isInstalledPkgRoot) RiskLevel.DANGER else parsedRisk
+            val finalReason = if (isInstalledPkgRoot) {
+                "⚠️ 这是已安装应用(${matchedPkgRoot!!.appName})的完整数据目录，删除会清空应用数据/聊天记录！建议仅清理其 cache 子目录。原理由：$reason"
+            } else {
+                reason
+            }
             proposed.add(
                 CleanupItem(
                     path = file.absolutePath,
                     name = file.name,
                     sizeBytes = size,
                     isDirectory = isDir,
-                    risk = risk,
-                    reason = reason,
+                    risk = finalRisk,
+                    reason = finalReason,
                     source = CleanupSource.AI_AGENT,
-                    selected = risk == RiskLevel.SAFE
+                    selected = finalRisk == RiskLevel.SAFE
                 )
             )
         }

@@ -25,7 +25,7 @@ class AndroidDataUserService : IAndroidDataService.Stub() {
         }
 
         val pkgDirs = dataDir.listFiles()?.filter { it.isDirectory } ?: emptyList()
-        val pkgArray = JSONArray()
+        val pkgList = ArrayList<JSONObject>()
         val largeFiles = ArrayList<JSONObject>()
         var grandTotalBytes = 0L
         var grandCacheBytes = 0L
@@ -35,14 +35,14 @@ class AndroidDataUserService : IAndroidDataService.Stub() {
             var pkgTotal = 0L
             var pkgCache = 0L
             var pkgFileCount = 0
-            val cleanableDirs = JSONArray()
+            val cleanableList = ArrayList<JSONObject>()
 
             // Direct cache dir inside Android/data/<pkg>/cache
             val directCache = File(pkgDir, "cache")
             if (directCache.exists() && directCache.isDirectory) {
                 val cSize = computeDirSize(directCache)
                 if (cSize > 0L) {
-                    cleanableDirs.put(
+                    cleanableList.add(
                         JSONObject()
                             .put("path", directCache.absolutePath)
                             .put("name", "cache")
@@ -66,7 +66,7 @@ class AndroidDataUserService : IAndroidDataService.Stub() {
                 if (!inCacheOrLog && depth in 2..4 && nameLower in EXTRA_CLEANABLE_SUBDIRS) {
                     val subSize = computeDirSize(dir)
                     if (subSize >= 2L * 1024 * 1024) {
-                        cleanableDirs.put(
+                        cleanableList.add(
                             JSONObject()
                                 .put("path", dir.absolutePath)
                                 .put("name", dir.name)
@@ -106,7 +106,11 @@ class AndroidDataUserService : IAndroidDataService.Stub() {
             grandCacheBytes += pkgCache
 
             if (pkgTotal > 0L || pkgFileCount > 0) {
-                pkgArray.put(
+                val cleanableDirs = JSONArray()
+                cleanableList.sortedByDescending { it.optLong("sizeBytes", 0L) }.take(12).forEach {
+                    cleanableDirs.put(it)
+                }
+                pkgList.add(
                     JSONObject()
                         .put("packageName", pkgName)
                         .put("path", pkgDir.absolutePath)
@@ -119,7 +123,13 @@ class AndroidDataUserService : IAndroidDataService.Stub() {
             }
         }
 
-        val topLarge = largeFiles.sortedByDescending { it.optLong("sizeBytes", 0L) }.take(60)
+        // Cap IPC payload size well under Android Binder's 1MB TransactionTooLargeException limit
+        val pkgArray = JSONArray()
+        pkgList.sortedByDescending { it.optLong("totalBytes", 0L) }.take(80).forEach {
+            pkgArray.put(it)
+        }
+
+        val topLarge = largeFiles.sortedByDescending { it.optLong("sizeBytes", 0L) }.take(50)
         val largeArr = JSONArray()
         topLarge.forEach { largeArr.put(it) }
 
@@ -151,7 +161,7 @@ class AndroidDataUserService : IAndroidDataService.Stub() {
         }.sortedByDescending { it.optLong("sizeBytes", 0L) }
 
         val arr = JSONArray()
-        list.forEach { arr.put(it) }
+        list.take(150).forEach { arr.put(it) }
         return arr.toString()
     }
 

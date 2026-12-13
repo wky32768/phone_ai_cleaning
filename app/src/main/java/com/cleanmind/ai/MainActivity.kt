@@ -269,6 +269,7 @@ private fun CleanMindApp(viewModel: MainViewModel) {
                     state = state,
                     onRequestAllFilesPermission = { requestStoragePermission() },
                     onStartScan = { viewModel.startFullScan() },
+                    onCancelScan = { viewModel.cancelFullScan() },
                     onOpenSubView = { viewModel.openDashboardSubView(it) },
                     onBrowseDirectory = { viewModel.browseDirectory(it) },
                     onNavigateUp = { viewModel.navigateUpDirectory() },
@@ -277,6 +278,8 @@ private fun CleanMindApp(viewModel: MainViewModel) {
                     },
                     onToggleItemInQueue = { viewModel.toggleItemInCleanupQueue(it) },
                     onAddItemsToQueue = { viewModel.addItemsToCleanupQueue(it) },
+                    onCompressPhotos = { photos, preset -> viewModel.compressPhotos(photos, preset) },
+                    onCancelCompress = { viewModel.cancelPhotoCompression() },
                     onPreviewFile = { node ->
                         FilePreviewHelper.openFileWithSystemViewer(context, node.path)
                     },
@@ -322,6 +325,8 @@ private fun CleanMindApp(viewModel: MainViewModel) {
                     state = state,
                     onSelectMode = { viewModel.setVisionMode(it) },
                     onSelectBatchLimit = { viewModel.setVisionBatchLimit(it) },
+                    onToggleSortBySize = { viewModel.toggleVisionSortBySize() },
+                    onResetReviewed = { viewModel.resetVisionReviewed() },
                     onStartAnalysis = { viewModel.runVisionAnalysis() },
                     onToggleItem = { viewModel.toggleVisionItemSelection(it) },
                     onAddSelectedToQueue = { viewModel.addSelectedVisionPhotosToQueue() },

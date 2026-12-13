@@ -71,6 +71,8 @@ fun VisionCleanerScreen(
     state: MainUiState,
     onSelectMode: (VisionPoolMode) -> Unit,
     onSelectBatchLimit: (Int) -> Unit,
+    onToggleSortBySize: () -> Unit,
+    onResetReviewed: () -> Unit,
     onStartAnalysis: () -> Unit,
     onToggleItem: (String) -> Unit,
     onAddSelectedToQueue: () -> Unit,
@@ -80,11 +82,13 @@ fun VisionCleanerScreen(
     var verdictFilter by remember { mutableStateOf<VisionVerdict?>(null) }
     var previewItem by remember { mutableStateOf<VisionAnalysisItem?>(null) }
 
-    val candidateCount = when (state.visionMode) {
-        VisionPoolMode.SCREENSHOTS -> state.snapshot?.screenshots?.size ?: 0
-        VisionPoolMode.LARGE_PHOTOS -> state.snapshot?.largePhotos?.size ?: 0
-        VisionPoolMode.BURST_PHOTOS -> state.snapshot?.burstPhotos?.size ?: 0
+    val allCandidates = when (state.visionMode) {
+        VisionPoolMode.SCREENSHOTS -> state.snapshot?.screenshots.orEmpty()
+        VisionPoolMode.LARGE_PHOTOS -> state.snapshot?.largePhotos.orEmpty()
+        VisionPoolMode.BURST_PHOTOS -> state.snapshot?.burstPhotos.orEmpty()
     }
+    val reviewedInMode = allCandidates.count { it.path in state.reviewedVisionPaths }
+    val unreviewedCount = (allCandidates.size - reviewedInMode).coerceAtLeast(0)
 
     val filteredResults = remember(state.visionResults, verdictFilter) {
         if (verdictFilter == null) state.visionResults
@@ -111,11 +115,29 @@ fun VisionCleanerScreen(
                     }
                 }
 
-                Text(
-                    text = "${state.visionMode.description}（当前检测到 $candidateCount 张候选图，将压缩为轻量缩略图识别）",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "未审 $unreviewedCount 张（总 ${allCandidates.size} 张，自动跳过已审 $reviewedInMode 张）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = state.visionSortBySize,
+                        onClick = onToggleSortBySize,
+                        label = { Text(if (state.visionSortBySize) "按体积最大" else "按最新", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    if (reviewedInMode > 0) {
+                        Spacer(Modifier.width(4.dp))
+                        androidx.compose.material3.TextButton(onClick = onResetReviewed, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                            Text("重置已审", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -45,10 +46,12 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -83,6 +86,7 @@ import com.cleanmind.ai.model.CleanupSource
 import com.cleanmind.ai.model.FileCategory
 import com.cleanmind.ai.model.FileNode
 import com.cleanmind.ai.model.RiskLevel
+import com.cleanmind.ai.storage.CompressPreset
 import com.cleanmind.ai.ui.DashboardSubView
 import com.cleanmind.ai.ui.MainUiState
 import com.cleanmind.ai.ui.theme.CautionAmber
@@ -96,12 +100,15 @@ fun DashboardScreen(
     state: MainUiState,
     onRequestAllFilesPermission: () -> Unit,
     onStartScan: () -> Unit,
+    onCancelScan: () -> Unit,
     onOpenSubView: (DashboardSubView) -> Unit,
     onBrowseDirectory: (String) -> Unit,
     onNavigateUp: () -> Boolean,
     onToggleNodeInQueue: (FileNode, RiskLevel, String, CleanupSource) -> Unit,
     onToggleItemInQueue: (CleanupItem) -> Unit,
     onAddItemsToQueue: (List<CleanupItem>) -> Unit,
+    onCompressPhotos: (List<FileNode>, CompressPreset) -> Unit,
+    onCancelCompress: () -> Unit,
     onPreviewFile: (FileNode) -> Unit,
     onJumpToAiAgent: () -> Unit,
     onJumpToAppsAndAndroidData: () -> Unit,
@@ -134,6 +141,7 @@ fun DashboardScreen(
             state = state,
             onRequestAllFilesPermission = onRequestAllFilesPermission,
             onStartScan = onStartScan,
+            onCancelScan = onCancelScan,
             onOpenSubView = onOpenSubView,
             onBrowseDirectory = onBrowseDirectory,
             onJumpToAiAgent = onJumpToAiAgent,
@@ -168,6 +176,13 @@ fun DashboardScreen(
             onToggleNodeInQueue = onToggleNodeInQueue,
             onPreviewFile = ::handlePreview,
             onJumpToQueue = onJumpToQueue
+        )
+        DashboardSubView.PHOTO_COMPRESSOR -> PhotoCompressorSubScreen(
+            state = state,
+            onBack = { onOpenSubView(DashboardSubView.OVERVIEW) },
+            onCompressPhotos = onCompressPhotos,
+            onCancelCompress = onCancelCompress,
+            onPreviewFile = ::handlePreview
         )
         DashboardSubView.FOLDER_TREE -> FolderTreeSubScreen(
             state = state,
@@ -260,6 +275,7 @@ private fun DashboardOverviewContent(
     state: MainUiState,
     onRequestAllFilesPermission: () -> Unit,
     onStartScan: () -> Unit,
+    onCancelScan: () -> Unit,
     onOpenSubView: (DashboardSubView) -> Unit,
     onBrowseDirectory: (String) -> Unit,
     onJumpToAiAgent: () -> Unit,
@@ -372,6 +388,14 @@ private fun DashboardOverviewContent(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
+                                if (state.lifetimeStats.totalFreedBytes > 0L) {
+                                    Text(
+                                        text = "已累计帮手机腾出 ${FormatUtils.formatBytes(state.lifetimeStats.totalFreedBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SafeGreen,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             } else {
                                 Text(
                                     text = "点击下方开始扫描，全面分析目录体积、微信/QQ/录屏大户、大文件、重复文件与垃圾。",
@@ -385,13 +409,23 @@ private fun DashboardOverviewContent(
                     if (state.scanProgress.isScanning) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)))
-                            Text(
-                                text = "${state.scanProgress.stage} (${state.scanProgress.scannedFiles} 个文件 · ${FormatUtils.formatBytes(state.scanProgress.scannedBytes)})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${state.scanProgress.stage} (${state.scanProgress.scannedFiles} 文件 · ${FormatUtils.formatBytes(state.scanProgress.scannedBytes)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onCancelScan, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                    Text("取消", style = MaterialTheme.typography.labelSmall, color = DangerRed)
+                                }
+                            }
                             if (state.scanProgress.currentPath.isNotBlank()) {
                                 Text(
                                     text = state.scanProgress.currentPath,
@@ -507,6 +541,42 @@ private fun DashboardOverviewContent(
                         subtitle = if (snapshot != null) "$dirCount 个主目录 · 逐层钻取" else "WizTree 视图",
                         onClick = { onOpenSubView(DashboardSubView.FOLDER_TREE) }
                     )
+                }
+                // High-impact Photo Compressor card (reclaim GBs without deleting a single photo!)
+                val bigJpegs = snapshot?.largePhotos?.filter { it.extension.lowercase() in setOf("jpg", "jpeg") }.orEmpty()
+                val bigJpegBytes = bigJpegs.sumOf { it.sizeBytes }
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenSubView(DashboardSubView.PHOTO_COMPRESSOR) },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PhotoSizeSelectLarge, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("大图无损观感瘦身（一张照片都不删！）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                if (snapshot != null && bigJpegs.isNotEmpty()) {
+                                    "发现 ${bigJpegs.size} 张 ≥2MB 大图（共 ${FormatUtils.formatBytes(bigJpegBytes)}），压缩可省约 60%~80% 空间"
+                                } else {
+                                    "保留全部回忆和相册拍摄时间，仅缩小超高体积 JPG 照片"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1289,5 +1359,180 @@ private fun FolderTreeSubScreen(
             }
         }
         MarkedQueueBottomBar(state, onJumpToQueue)
+    }
+}
+
+@Composable
+private fun PhotoCompressorSubScreen(
+    state: MainUiState,
+    onBack: () -> Unit,
+    onCompressPhotos: (List<FileNode>, CompressPreset) -> Unit,
+    onCancelCompress: () -> Unit,
+    onPreviewFile: (FileNode) -> Unit
+) {
+    val candidates = remember(state.snapshot) {
+        state.snapshot?.largePhotos
+            ?.filter { it.extension.lowercase() in setOf("jpg", "jpeg") }
+            .orEmpty()
+    }
+    var preset by remember { mutableStateOf(CompressPreset.HIGH_QUALITY) }
+    var selectedPaths by remember(candidates) {
+        mutableStateOf(candidates.take(50).mapTo(LinkedHashSet()) { it.path })
+    }
+    var showConfirm by remember { mutableStateOf(false) }
+
+    val selectedList = remember(candidates, selectedPaths) {
+        candidates.filter { it.path in selectedPaths }
+    }
+    val selectedBytes = selectedList.sumOf { it.sizeBytes }
+    val estimatedSaving = (selectedBytes * if (preset == CompressPreset.HIGH_QUALITY) 0.62 else 0.76).toLong()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SubScreenHeader(
+            title = "大图无损观感瘦身 (${candidates.size} 张)",
+            subtitle = "保留相册时间顺序与方向，不删除任何照片",
+            onBack = onBack,
+            trailing = {
+                if (candidates.isNotEmpty()) {
+                    TextButton(onClick = {
+                        selectedPaths = if (selectedPaths.size == candidates.size) {
+                            LinkedHashSet()
+                        } else {
+                            candidates.mapTo(LinkedHashSet()) { it.path }
+                        }
+                    }) {
+                        Text(if (selectedPaths.size == candidates.size) "全不选" else "全选")
+                    }
+                }
+            }
+        )
+
+        Surface(tonalElevation = 1.dp, color = MaterialTheme.colorScheme.surface) {
+            Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompressPreset.entries.forEach { p ->
+                        FilterChip(
+                            selected = preset == p,
+                            onClick = { preset = p },
+                            label = { Text("${p.label} (${p.maxEdgePx}px)") }
+                        )
+                    }
+                }
+                Text(preset.desc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.isCompressingPhotos) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            state.compressProgressText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(onClick = onCancelCompress) { Text("停止", color = DangerRed) }
+                    }
+                }
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text("未发现 ≥2MB 的 JPG 大图，你的相册已经很精简啦！", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(candidates, key = { it.path }) { node ->
+                    val checked = node.path in selectedPaths
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = LinkedHashSet(selectedPaths)
+                                if (checked) next.remove(node.path) else next.add(node.path)
+                                selectedPaths = next
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        border = if (checked) BorderStroke(1.5.dp, SafeGreen) else null,
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (checked) SafeGreen.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AsyncImage(
+                                model = File(node.path),
+                                contentDescription = node.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(8.dp))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(node.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${FormatUtils.formatBytes(node.sizeBytes)} · ${FormatUtils.formatShortDate(node.lastModified)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SafeGreen
+                                )
+                            }
+                            IconButton(onClick = { onPreviewFile(node) }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Default.Visibility, contentDescription = "预览", modifier = Modifier.size(18.dp))
+                            }
+                            Icon(
+                                imageVector = if (checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = if (checked) SafeGreen else MaterialTheme.colorScheme.outline
+                            )
+                        }
+                    }
+                }
+            }
+
+            Surface(tonalElevation = 4.dp, color = MaterialTheme.colorScheme.surface) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("已选 ${selectedList.size} 张 (${FormatUtils.formatBytes(selectedBytes)})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("预计可省约 ${FormatUtils.formatBytes(estimatedSaving)}", style = MaterialTheme.typography.labelSmall, color = SafeGreen)
+                    }
+                    Button(
+                        onClick = { showConfirm = true },
+                        enabled = selectedList.isNotEmpty() && !state.isCompressingPhotos
+                    ) {
+                        Text("开始瘦身")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = { Text("确认开始照片瘦身？") },
+            text = {
+                Text(
+                    "将以「${preset.label}」模式原地压缩选中的 ${selectedList.size} 张 JPG 大图，保留原始方向与拍摄时间，预计直接腾出约 ${FormatUtils.formatBytes(estimatedSaving)}。\n\n（若单张压缩后节省不足 15%，会自动跳过保留原图。）"
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showConfirm = false
+                    onCompressPhotos(selectedList, preset)
+                }) { Text("开始瘦身") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirm = false }) { Text("取消") }
+            }
+        )
     }
 }
