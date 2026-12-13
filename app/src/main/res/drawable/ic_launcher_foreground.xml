@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Sparkle AI star + broom/clean sweep motif -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,24 L60,44 L80,50 L60,56 L54,76 L48,56 L28,50 L48,44 Z" />
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M76,26 L79,34 L87,37 L79,40 L76,48 L73,40 L65,37 L73,34 Z" />
+    <path
+        android:fillColor="#E0F2FE"
+        android:pathData="M34,64 L36,70 L42,72 L36,74 L34,80 L32,74 L26,72 L32,70 Z" />
+</vector>

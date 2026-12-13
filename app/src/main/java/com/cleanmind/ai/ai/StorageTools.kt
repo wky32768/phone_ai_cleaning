@@ -1,0 +1,662 @@
+package com.cleanmind.ai.ai
+
+import com.cleanmind.ai.data.TrashManager
+import com.cleanmind.ai.model.AppStorageInfo
+import com.cleanmind.ai.model.CleanupItem
+import com.cleanmind.ai.model.CleanupSource
+import com.cleanmind.ai.model.JunkKind
+import com.cleanmind.ai.model.RiskLevel
+import com.cleanmind.ai.model.ScanSnapshot
+import com.cleanmind.ai.storage.StorageScanner
+import com.cleanmind.ai.util.FormatUtils
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+
+data class ToolExecutionOutput(
+    val jsonResult: String,
+    val traceArgsSummary: String,
+    val traceResultSummary: String,
+    val proposedItems: List<CleanupItem> = emptyList()
+)
+
+class StorageTools(
+    private val scanner: StorageScanner,
+    private val trashManager: TrashManager,
+    private val snapshotProvider: () -> ScanSnapshot?,
+    private val appsProvider: () -> List<AppStorageInfo>
+) {
+
+    fun openAiToolDefinitions(): JSONArray {
+        val defs = toolSpecs()
+        val arr = JSONArray()
+        for (spec in defs) {
+            arr.put(
+                JSONObject().apply {
+                    put("type", "function")
+                    put("function", spec)
+                }
+            )
+        }
+        return arr
+    }
+
+    fun geminiFunctionDeclarations(): JSONArray {
+        val defs = toolSpecs()
+        val arr = JSONArray()
+        for (spec in defs) {
+            arr.put(spec)
+        }
+        return arr
+    }
+
+    private fun toolSpecs(): List<JSONObject> = listOf(
+        fnSpec(
+            name = "get_storage_overview",
+            description = "获取手机存储总容量、已用/剩余空间、各类文件(视频/图片/安装包等)占比、顶级目录排行和可清理空间估算。",
+            properties = JSONObject(),
+            required = emptyList()
+        ),
+        fnSpec(
+            name = "list_directory",
+            description = "像电脑文件管理器一样查看手机内部存储中某个目录的子文件夹与文件列表，按大小或修改时间排序。",
+            properties = JSONObject().apply {
+                put("path", prop("string", "相对路径或绝对路径，如 '/'、'/Download'、'/DCIM/Camera'、'/Android/media'"))
+                put("sort_by", prop("string", "排序方式: 'size' (默认，按大小降序) 或 'modified' (按修改时间降序)"))
+                put("limit", prop("integer", "最多返回条目数，默认 30，最大 60"))
+            },
+            required = listOf("path")
+        ),
+        fnSpec(
+            name = "find_large_files",
+            description = "查找手机中占用空间最大的文件，可指定最小体积(MB)和目录前缀。",
+            properties = JSONObject().apply {
+                put("min_mb", prop("number", "最小文件体积(MB)，默认 20"))
+                put("limit", prop("integer", "最多返回数量，默认 25"))
+                put("path_prefix", prop("string", "可选目录过滤前缀，如 '/Download' 或 '/Movies'"))
+            },
+            required = emptyList()
+        ),
+        fnSpec(
+            name = "find_duplicates",
+            description = "查找内容完全相同的重复文件分组（按文件大小与哈希去重），列出可释放空间。",
+            properties = JSONObject().apply {
+                put("min_mb", prop("number", "最小单文件体积(MB)，默认 1"))
+                put("limit", prop("integer", "最多返回分组数，默认 20"))
+            },
+            required = emptyList()
+        ),
+        fnSpec(
+            name = "find_junk_candidates",
+            description = "查找扫描到的垃圾与冗余候选：安装包(APK)、日志临时文件、缩略图缓存、陈旧大下载、空文件夹。",
+            properties = JSONObject().apply {
+                put("kind", prop("string", "可选筛选: ALL / APK / LOG_TEMP / THUMBNAIL_CACHE / OLD_LARGE_DOWNLOAD / EMPTY_DIR"))
+                put("limit", prop("integer", "最多返回条数，默认 30"))
+            },
+            required = emptyList()
+        ),
+        fnSpec(
+            name = "search_files",
+            description = "按文件名关键字或扩展名搜索手机内部存储中的文件或文件夹。",
+            properties = JSONObject().apply {
+                put("query", prop("string", "文件名包含的关键词，不区分大小写"))
+                put("extension", prop("string", "可选文件后缀，如 'apk'、'mp4'、'zip'、'log'"))
+                put("limit", prop("integer", "最多返回条数，默认 25"))
+            },
+            required = listOf("query")
+        ),
+        fnSpec(
+            name = "inspect_file_info",
+            description = "查看单个文件或目录的详细信息（真实路径、体积、修改时间、子项数；若是小文本/日志文件可预览前几行）。",
+            properties = JSONObject().apply {
+                put("path", prop("string", "文件路径或目录路径"))
+                put("preview_text", prop("boolean", "是否为文本/日志文件读取前 800 字符预览，默认 false"))
+            },
+            required = listOf("path")
+        ),
+        fnSpec(
+            name = "get_app_storage_ranking",
+            description = "获取已安装 App 的存储占用排行榜（包含应用本体、用户数据、缓存大小）。",
+            properties = JSONObject().apply {
+                put("limit", prop("integer", "最多返回应用数，默认 20"))
+                put("include_system", prop("boolean", "是否包含系统应用，默认 false"))
+            },
+            required = emptyList()
+        ),
+        fnSpec(
+            name = "propose_cleanup_plan",
+            description = "向用户提交结构化的清理建议清单卡片（不会直接删除文件，用户会在界面确认并可选择移入回收站）。每次给出具体清理推荐时请调用此工具。",
+            properties = JSONObject().apply {
+                put(
+                    "items",
+                    JSONObject().apply {
+                        put("type", "array")
+                        put("description", "待清理文件或目录列表")
+                        put(
+                            "items",
+                            JSONObject().apply {
+                                put("type", "object")
+                                put(
+                                    "properties",
+                                    JSONObject().apply {
+                                        put("path", prop("string", "文件或目录路径"))
+                                        put("risk", prop("string", "风险等级: SAFE / CAUTION / DANGER"))
+                                        put("reason", prop("string", "简明中文清理理由，说明它是什么及为什么可删"))
+                                    }
+                                )
+                                put("required", JSONArray(listOf("path", "risk", "reason")))
+                            }
+                        )
+                    }
+                )
+            },
+            required = listOf("items")
+        )
+    )
+
+    private fun fnSpec(
+        name: String,
+        description: String,
+        properties: JSONObject,
+        required: List<String>
+    ): JSONObject = JSONObject().apply {
+        put("name", name)
+        put("description", description)
+        put(
+            "parameters",
+            JSONObject().apply {
+                put("type", "object")
+                put("properties", properties)
+                if (required.isNotEmpty()) {
+                    put("required", JSONArray(required))
+                }
+            }
+        )
+    }
+
+    private fun prop(type: String, description: String): JSONObject = JSONObject().apply {
+        put("type", type)
+        put("description", description)
+    }
+
+    fun describeToolAction(toolName: String, argsJson: String): String {
+        val args = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
+        return when (toolName) {
+            "get_storage_overview" -> "正在读取手机存储总览..."
+            "list_directory" -> "正在查看目录 ${args.optString("path", "/")}..."
+            "find_large_files" -> "正在检索大文件..."
+            "find_duplicates" -> "正在检索重复文件..."
+            "find_junk_candidates" -> "正在排查安装包与缓存垃圾..."
+            "search_files" -> "正在搜索「${args.optString("query", "")}」..."
+            "inspect_file_info" -> "正在检查 ${args.optString("path", "")}..."
+            "get_app_storage_ranking" -> "正在分析各 App 空间占用..."
+            "propose_cleanup_plan" -> "正在生成可视化清理建议清单..."
+            else -> "正在执行 $toolName..."
+        }
+    }
+
+    fun execute(toolName: String, argsJson: String): ToolExecutionOutput {
+        val args = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
+        return when (toolName) {
+            "get_storage_overview" -> execStorageOverview()
+            "list_directory" -> execListDirectory(args)
+            "find_large_files" -> execFindLargeFiles(args)
+            "find_duplicates" -> execFindDuplicates(args)
+            "find_junk_candidates" -> execFindJunk(args)
+            "search_files" -> execSearchFiles(args)
+            "inspect_file_info" -> execInspectFile(args)
+            "get_app_storage_ranking" -> execAppRanking(args)
+            "propose_cleanup_plan" -> execProposeCleanup(args)
+            else -> ToolExecutionOutput(
+                jsonResult = JSONObject().put("error", "Unknown tool: $toolName").toString(),
+                traceArgsSummary = argsJson.take(60),
+                traceResultSummary = "未知工具"
+            )
+        }
+    }
+
+    private fun resolveSandboxedFile(rawPath: String): File? {
+        val root = scanner.getRootDirectory()
+        val rootCanonical = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+        val trimmed = rawPath.trim()
+        val target = when {
+            trimmed.isEmpty() || trimmed == "/" -> root
+            trimmed.startsWith(rootCanonical) -> File(trimmed)
+            trimmed.startsWith("/storage/emulated/0") -> File(trimmed)
+            trimmed.startsWith("/") -> File(root, trimmed.removePrefix("/"))
+            else -> File(root, trimmed)
+        }
+        val canonical = runCatching { target.canonicalPath }.getOrNull() ?: return null
+        return if (canonical == rootCanonical || canonical.startsWith("$rootCanonical/")) {
+            File(canonical)
+        } else {
+            null
+        }
+    }
+
+    private fun execStorageOverview(): ToolExecutionOutput {
+        val snapshot = snapshotProvider()
+        val (total, free, used) = scanner.getDeviceStorageStats()
+        val rootPath = scanner.getRootDirectory().absolutePath
+        val out = JSONObject().apply {
+            put("root_path", rootPath)
+            put("total_size", FormatUtils.formatBytes(total))
+            put("used_size", FormatUtils.formatBytes(used))
+            put("free_size", FormatUtils.formatBytes(free))
+            put("used_percent", if (total > 0) String.format(Locale.US, "%.1f%%", used * 100.0 / total) else "unknown")
+            if (snapshot != null) {
+                put("scanned_size", FormatUtils.formatBytes(snapshot.overview.scannedBytes))
+                put("total_files", snapshot.overview.totalFiles)
+                put("total_dirs", snapshot.overview.totalDirs)
+                put("reclaimable_estimate", FormatUtils.formatBytes(snapshot.reclaimableEstimateBytes))
+                val cats = JSONArray()
+                snapshot.overview.categories.forEach { c ->
+                    cats.put(
+                        JSONObject()
+                            .put("category", c.category.label)
+                            .put("size", FormatUtils.formatBytes(c.totalBytes))
+                            .put("count", c.fileCount)
+                    )
+                }
+                put("categories", cats)
+                val dirs = JSONArray()
+                snapshot.topDirectories.take(15).forEach { d ->
+                    dirs.put(
+                        JSONObject()
+                            .put("path", FormatUtils.shortenPath(d.path, rootPath))
+                            .put("size", FormatUtils.formatBytes(d.sizeBytes))
+                            .put("file_count", d.fileCount)
+                    )
+                }
+                put("top_directories", dirs)
+            } else {
+                put("note", "尚未执行全盘深度扫描，仅返回系统容量统计；可调用 list_directory 实时浏览目录。")
+            }
+        }
+        return ToolExecutionOutput(
+            jsonResult = out.toString(),
+            traceArgsSummary = "存储总览",
+            traceResultSummary = "已用 ${FormatUtils.formatBytes(used)} / ${FormatUtils.formatBytes(total)}"
+        )
+    }
+
+    private fun execListDirectory(args: JSONObject): ToolExecutionOutput {
+        val rawPath = args.optString("path", "/")
+        val sortBy = args.optString("sort_by", "size")
+        val limit = args.optInt("limit", 30).coerceIn(1, 60)
+        val dir = resolveSandboxedFile(rawPath)
+        val rootPath = scanner.getRootDirectory().absolutePath
+
+        if (dir == null || !dir.exists() || !dir.isDirectory) {
+            return ToolExecutionOutput(
+                jsonResult = JSONObject().put("error", "目录不存在或无权限访问: $rawPath").toString(),
+                traceArgsSummary = rawPath,
+                traceResultSummary = "目录不可访问"
+            )
+        }
+
+        val children = scanner.listDirectoryChildren(dir.absolutePath, snapshotProvider())
+        val sorted = when (sortBy.lowercase(Locale.US)) {
+            "modified" -> children.sortedByDescending { it.lastModified }
+            else -> children.sortedByDescending { it.sizeBytes }
+        }
+        val items = JSONArray()
+        sorted.take(limit).forEach { node ->
+            items.put(
+                JSONObject().apply {
+                    put("name", node.name)
+                    put("path", FormatUtils.shortenPath(node.path, rootPath))
+                    put("type", if (node.isDirectory) "dir" else "file")
+                    put("size", FormatUtils.formatBytes(node.sizeBytes))
+                    put("size_bytes", node.sizeBytes)
+                    put("modified", FormatUtils.formatShortDate(node.lastModified))
+                    if (node.isDirectory) put("file_count", node.fileCount)
+                }
+            )
+        }
+        val out = JSONObject().apply {
+            put("directory", FormatUtils.shortenPath(dir.absolutePath, rootPath))
+            put("total_children", children.size)
+            put("returned", items.length())
+            put("entries", items)
+        }
+        return ToolExecutionOutput(
+            jsonResult = out.toString(),
+            traceArgsSummary = FormatUtils.shortenPath(dir.absolutePath, rootPath),
+            traceResultSummary = "共 ${children.size} 项"
+        )
+    }
+
+    private fun execFindLargeFiles(args: JSONObject): ToolExecutionOutput {
+        val minMb = args.optDouble("min_mb", 20.0).coerceAtLeast(1.0)
+        val limit = args.optInt("limit", 25).coerceIn(1, 60)
+        val prefix = args.optString("path_prefix", "").trim()
+        val minBytes = (minMb * 1024 * 1024).toLong()
+        val rootPath = scanner.getRootDirectory().absolutePath
+        val snapshot = snapshotProvider()
+
+        val candidates = if (snapshot != null) {
+            snapshot.largeFiles
+        } else {
+            // Live quick walk fallback if snapshot not ready
+            val live = mutableListOf<com.cleanmind.ai.model.FileNode>()
+            scanner.getRootDirectory().walkTopDown().maxDepth(5).forEach { f ->
+                if (f.isFile && f.length() >= minBytes && !f.absolutePath.contains(TrashManager.TRASH_DIR_NAME)) {
+                    live.add(
+                        com.cleanmind.ai.model.FileNode(
+                            path = f.absolutePath,
+                            name = f.name,
+                            isDirectory = false,
+                            sizeBytes = f.length(),
+                            lastModified = f.lastModified(),
+                            extension = f.extension
+                        )
+                    )
+                }
+            }
+            live.sortedByDescending { it.sizeBytes }
+        }
+
+        val filtered = candidates.filter { node ->
+            val shortPath = FormatUtils.shortenPath(node.path, rootPath)
+            node.sizeBytes >= minBytes &&
+                (prefix.isEmpty() || shortPath.startsWith(prefix, ignoreCase = true) || node.path.contains(prefix, ignoreCase = true))
+        }.take(limit)
+
+        val arr = JSONArray()
+        filtered.forEach { f ->
+            arr.put(
+                JSONObject()
+                    .put("path", FormatUtils.shortenPath(f.path, rootPath))
+                    .put("name", f.name)
+                    .put("size", FormatUtils.formatBytes(f.sizeBytes))
+                    .put("size_bytes", f.sizeBytes)
+                    .put("modified", FormatUtils.formatShortDate(f.lastModified))
+                    .put("category", f.category.label)
+            )
+        }
+        val out = JSONObject()
+            .put("min_mb", minMb)
+            .put("count", arr.length())
+            .put("files", arr)
+
+        return ToolExecutionOutput(
+            jsonResult = out.toString(),
+            traceArgsSummary = "≥${minMb.toInt()}MB" + if (prefix.isNotEmpty()) " @ $prefix" else "",
+            traceResultSummary = "找到 ${arr.length()} 个大文件"
+        )
+    }
+
+    private fun execFindDuplicates(args: JSONObject): ToolExecutionOutput {
+        val minMb = args.optDouble("min_mb", 1.0).coerceAtLeast(0.1)
+        val limit = args.optInt("limit", 20).coerceIn(1, 50)
+        val minBytes = (minMb * 1024 * 1024).toLong()
+        val snapshot = snapshotProvider()
+        val rootPath = scanner.getRootDirectory().absolutePath
+
+        if (snapshot == null) {
+            return ToolExecutionOutput(
+                jsonResult = JSONObject().put("note", "尚未完成全盘扫描，请先在概览页点击「开始扫描」以生成重复文件索引。").toString(),
+                traceArgsSummary = "重复文件",
+                traceResultSummary = "需先全盘扫描"
+            )
+        }
+
+        val groups = snapshot.duplicates.filter { it.fileSize >= minBytes }.take(limit)
+        val arr = JSONArray()
+        groups.forEach { g ->
+            val filesArr = JSONArray()
+            g.files.forEach { f ->
+                filesArr.put(
+                    JSONObject()
+                        .put("path", FormatUtils.shortenPath(f.path, rootPath))
+                        .put("modified", FormatUtils.formatShortDate(f.lastModified))
+                )
+            }
+            arr.put(
+                JSONObject()
+                    .put("file_size", FormatUtils.formatBytes(g.fileSize))
+                    .put("reclaimable", FormatUtils.formatBytes(g.reclaimableBytes))
+                    .put("copies", g.files.size)
+                    .put("files", filesArr)
+            )
+        }
+        val totalReclaimable = groups.sumOf { it.reclaimableBytes }
+        val out = JSONObject()
+            .put("group_count", arr.length())
+            .put("total_reclaimable", FormatUtils.formatBytes(totalReclaimable))
+            .put("groups", arr)
+
+        return ToolExecutionOutput(
+            jsonResult = out.toString(),
+            traceArgsSummary = "≥${minMb}MB",
+            traceResultSummary = "${arr.length()} 组，可省 ${FormatUtils.formatBytes(totalReclaimable)}"
+        )
+    }
+
+    private fun execFindJunk(args: JSONObject): ToolExecutionOutput {
+        val kindStr = args.optString("kind", "ALL").uppercase(Locale.US)
+        val limit = args.optInt("limit", 30).coerceIn(1, 60)
+        val snapshot = snapshotProvider()
+        val rootPath = scanner.getRootDirectory().absolutePath
+
+        if (snapshot == null) {
+            return ToolExecutionOutput(
+                jsonResult = JSONObject().put("note", "尚未完成全盘扫描，请提示用户先点击扫描或使用 list_directory 检查。").toString(),
+                traceArgsSummary = kindStr,
+                traceResultSummary = "需先全盘扫描"
+            )
+        }
+
+        val targetKind = runCatching { JunkKind.valueOf(kindStr) }.getOrNull()
+        val list = snapshot.junkCandidates
+            .filter { targetKind == null || it.kind == targetKind }
+            .take(limit)
+
+        val arr = JSONArray()
+        list.forEach { j ->
+            arr.put(
+                JSONObject()
+                    .put("path", FormatUtils.shortenPath(j.path, rootPath))
+                    .put("kind", j.kind.label)
+                    .put("risk", j.risk.name)
+                    .put("size", FormatUtils.formatBytes(j.sizeBytes))
+                    .put("size_bytes", j.sizeBytes)
+                    .put("reason", j.reason)
+            )
+        }
+        val out = JSONObject()
+            .put("count", arr.length())
+            .put("total_size", FormatUtils.formatBytes(list.sumOf { it.sizeBytes }))
+            .put("items", arr)
+
+        return ToolExecutionOutput(
+            jsonResult = out.toString(),
+            traceArgsSummary = kindStr,
+            traceResultSummary = "发现 ${arr.length()} 项候选"
+        )
+    }
+
+    private fun execSearchFiles(args: JSONObject): ToolExecutionOutput {
+        val query = args.optString("query", "").trim().lowercase(Locale.US)
+        val ext = args.optString("extension", "").trim().lowercase(Locale.US).removePrefix(".")
+        val limit = args.optInt("limit", 25).coerceIn(1, 50)
+        val root = scanner.getRootDirectory()
+        val rootPath = root.absolutePath
+
+        val matches = mutableListOf<File>()
+        var visited = 0
+        root.walkTopDown().maxDepth(6).forEach { f ->
+            visited++
+            if (visited > 30000 || matches.size >= limit * 3) return@forEach
+            if (f.absolutePath.contains(TrashManager.TRASH_DIR_NAME)) return@forEach
+            val nameMatch = query.isEmpty() || f.name.lowercase(Locale.US).contains(query)
+            val extMatch = ext.isEmpty() || (!f.isDirectory && f.extension.lowercase(Locale.US) == ext)
+            if (nameMatch && extMatch && f != root) {
+                matches.add(f)
+            }
+        }
+
+        val sorted = matches.sortedByDescending { if (it.isFile) it.length() else 0L }.take(limit)
+        val arr = JSONArray()
+        sorted.forEach { f ->
+            arr.put(
+                JSONObject()
+                    .put("path", FormatUtils.shortenPath(f.absolutePath, rootPath))
+                    .put("type", if (f.isDirectory) "dir" else "file")
+                    .put("size", FormatUtils.formatBytes(if (f.isFile) f.length() else 0L))
+                    .put("modified", FormatUtils.formatShortDate(f.lastModified()))
+            )
+        }
+        return ToolExecutionOutput(
+            jsonResult = JSONObject().put("count", arr.length()).put("matches", arr).toString(),
+            traceArgsSummary = "\"$query\"" + if (ext.isNotEmpty()) " .$ext" else "",
+            traceResultSummary = "匹配 ${arr.length()} 项"
+        )
+    }
+
+    private fun execInspectFile(args: JSONObject): ToolExecutionOutput {
+        val rawPath = args.optString("path", "")
+        val previewText = args.optBoolean("preview_text", false)
+        val file = resolveSandboxedFile(rawPath)
+        val rootPath = scanner.getRootDirectory().absolutePath
+
+        if (file == null || !file.exists()) {
+            return ToolExecutionOutput(
+                jsonResult = JSONObject().put("error", "文件或目录不存在: $rawPath").toString(),
+                traceArgsSummary = rawPath,
+                traceResultSummary = "不存在"
+            )
+        }
+
+        val out = JSONObject().apply {
+            put("path", FormatUtils.shortenPath(file.absolutePath, rootPath))
+            put("name", file.name)
+            put("type", if (file.isDirectory) "dir" else "file")
+            put("modified", FormatUtils.formatDateTime(file.lastModified()))
+            put("protected_from_delete", trashManager.isProtectedPath(file.absolutePath))
+            if (file.isDirectory) {
+                val children = file.listFiles()
+                put("direct_children_count", children?.size ?: 0)
+                val cachedSize = snapshotProvider()?.dirSizes?.get(file.absolutePath)
+                if (cachedSize != null) {
+                    put("total_size", FormatUtils.formatBytes(cachedSize))
+                }
+            } else {
+                put("size", FormatUtils.formatBytes(file.length()))
+                put("extension", file.extension)
+                if (previewText && file.length() <= 512 * 1024L) {
+                    val snippet = runCatching {
+                        file.inputStream().bufferedReader().use { reader ->
+                            val chars = CharArray(800)
+                            val read = reader.read(chars)
+                            if (read > 0) String(chars, 0, read) else ""
+                        }
+                    }.getOrDefault("")
+                    put("text_preview", snippet)
+                }
+            }
+        }
+
+        return ToolExecutionOutput(
+            jsonResult = out.toString(),
+            traceArgsSummary = FormatUtils.shortenPath(file.absolutePath, rootPath),
+            traceResultSummary = if (file.isDirectory) "目录信息" else FormatUtils.formatBytes(file.length())
+        )
+    }
+
+    private fun execAppRanking(args: JSONObject): ToolExecutionOutput {
+        val limit = args.optInt("limit", 20).coerceIn(1, 50)
+        val includeSystem = args.optBoolean("include_system", false)
+        val apps = appsProvider()
+        if (apps.isEmpty()) {
+            return ToolExecutionOutput(
+                jsonResult = JSONObject().put(
+                    "note",
+                    "暂无应用空间数据。用户需要在「应用」页面授予「使用情况访问权限(PACKAGE_USAGE_STATS)」并刷新。"
+                ).toString(),
+                traceArgsSummary = "Top $limit 应用",
+                traceResultSummary = "未授权应用统计"
+            )
+        }
+
+        val filtered = apps.filter { includeSystem || !it.isSystemApp }.take(limit)
+        val arr = JSONArray()
+        filtered.forEach { app ->
+            arr.put(
+                JSONObject()
+                    .put("app_name", app.appName)
+                    .put("package_name", app.packageName)
+                    .put("total", FormatUtils.formatBytes(app.totalBytes))
+                    .put("app_size", FormatUtils.formatBytes(app.appBytes))
+                    .put("data_size", FormatUtils.formatBytes(app.dataBytes))
+                    .put("cache_size", FormatUtils.formatBytes(app.cacheBytes))
+            )
+        }
+        return ToolExecutionOutput(
+            jsonResult = JSONObject().put("count", arr.length()).put("apps", arr).toString(),
+            traceArgsSummary = "Top $limit 应用",
+            traceResultSummary = "已分析 ${arr.length()} 个应用"
+        )
+    }
+
+    private fun execProposeCleanup(args: JSONObject): ToolExecutionOutput {
+        val itemsArr = args.optJSONArray("items") ?: JSONArray()
+        val proposed = mutableListOf<CleanupItem>()
+        val skipped = mutableListOf<String>()
+
+        for (i in 0 until itemsArr.length()) {
+            val obj = itemsArr.optJSONObject(i) ?: continue
+            val rawPath = obj.optString("path", "").trim()
+            val riskStr = obj.optString("risk", "CAUTION").uppercase(Locale.US)
+            val reason = obj.optString("reason", "AI 建议清理").trim()
+
+            val file = resolveSandboxedFile(rawPath)
+            if (file == null || !file.exists()) {
+                skipped.add("$rawPath (路径不存在)")
+                continue
+            }
+            if (trashManager.isProtectedPath(file.absolutePath)) {
+                skipped.add("$rawPath (受保护的核心目录)")
+                continue
+            }
+
+            val size = if (file.isDirectory) {
+                snapshotProvider()?.dirSizes?.get(file.absolutePath)
+                    ?: file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            } else {
+                file.length()
+            }
+
+            val risk = runCatching { RiskLevel.valueOf(riskStr) }.getOrDefault(RiskLevel.CAUTION)
+            proposed.add(
+                CleanupItem(
+                    path = file.absolutePath,
+                    name = file.name,
+                    sizeBytes = size,
+                    isDirectory = file.isDirectory,
+                    risk = risk,
+                    reason = reason,
+                    source = CleanupSource.AI_AGENT,
+                    selected = risk == RiskLevel.SAFE
+                )
+            )
+        }
+
+        val totalSize = proposed.sumOf { it.sizeBytes }
+        val resultJson = JSONObject().apply {
+            put("accepted_count", proposed.size)
+            put("estimated_reclaimable", FormatUtils.formatBytes(totalSize))
+            if (skipped.isNotEmpty()) put("skipped", JSONArray(skipped))
+            put("status", "清理建议卡片已推送给用户确认，未执行任何删除操作。")
+        }
+
+        return ToolExecutionOutput(
+            jsonResult = resultJson.toString(),
+            traceArgsSummary = "${itemsArr.length()} 项建议",
+            traceResultSummary = "生成 ${proposed.size} 项 (${FormatUtils.formatBytes(totalSize)})",
+            proposedItems = proposed
+        )
+    }
+}
