@@ -40,6 +40,11 @@ class TrashManager(private val context: Context) {
      */
     fun isProtectedPath(path: String): Boolean {
         val canonical = runCatching { File(path).canonicalPath }.getOrDefault(path).trimEnd('/')
+        if (canonical == com.cleanmind.ai.shizuku.AndroidDataUserService.BUGREPORTS_ROOT ||
+            canonical.startsWith("${com.cleanmind.ai.shizuku.AndroidDataUserService.BUGREPORTS_ROOT}/")
+        ) {
+            return false
+        }
         val rootCanonical = runCatching { externalRoot.canonicalPath }.getOrDefault("/storage/emulated/0").trimEnd('/')
 
         if (canonical == rootCanonical || canonical.isEmpty() || canonical == "/") return true

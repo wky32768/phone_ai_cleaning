@@ -347,6 +347,7 @@ private fun CleanMindApp(viewModel: MainViewModel) {
                     },
                     onRequestShizukuPermission = { viewModel.requestShizukuPermission() },
                     onScanAndroidData = { viewModel.scanAndroidData() },
+                    onTrimAllCaches = { viewModel.trimAllAppCachesViaShizuku() },
                     onBrowseAndroidDataDir = { path ->
                         selectedTab = 0
                         viewModel.browseDirectory(path)

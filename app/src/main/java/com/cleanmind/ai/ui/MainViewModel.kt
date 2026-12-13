@@ -111,6 +111,7 @@ data class MainUiState(
     val appRankingHasFullStats: Boolean = false,
     val shizukuStatus: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
     val isScanningAndroidData: Boolean = false,
+    val isTrimmingAllCaches: Boolean = false,
     val androidDataResult: AndroidDataScanResult? = null,
     val androidDataError: String? = null,
     val isScanningSaf: Boolean = false,
@@ -465,6 +466,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun trimAllAppCachesViaShizuku() {
+        if (_uiState.value.isTrimmingAllCaches) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTrimmingAllCaches = true) }
+            val freeBefore = scanner.getDeviceStorageStats().second
+            val res = shizukuManager.trimAllAppCaches()
+            res.fold(
+                onSuccess = { trimRes ->
+                    val freeAfter = scanner.getDeviceStorageStats().second
+                    val actualFreed = (freeAfter - freeBefore).coerceAtLeast(trimRes.externalCacheFreedBytes)
+                    val stats = if (actualFreed > 0L) {
+                        stateStore.recordFreedSpace(actualFreed)
+                    } else {
+                        _uiState.value.lifetimeStats
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isTrimmingAllCaches = false,
+                            lifetimeStats = stats,
+                            snackbarMessage = if (actualFreed > 0L) {
+                                "全机 App 缓存清理完成，实测释放 ${FormatUtils.formatBytes(actualFreed)}！"
+                            } else {
+                                "全机 App 缓存已清理完毕（当前系统缓存已很干净）"
+                            }
+                        )
+                    }
+                    startFullScan()
+                    scanAndroidData()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isTrimmingAllCaches = false,
+                            snackbarMessage = "全机清缓存失败：${err.message}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     // ==================== AI Config, Models & Agent ====================
 
     fun fetchAvailableModels(config: AiConfig, onFetched: (List<String>) -> Unit = {}) {
@@ -713,6 +755,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingApps = true, includeSystemApps = includeSystem) }
             val result = appAnalyzer.loadAppStorageRanking(includeSystemApps = includeSystem)
+
+            // On OEM ROMs (MIUI/HyperOS/OPPO/vivo/Huawei) that restrict PackageManager or UsageStats,
+            // automatically use Shizuku `dumpsys diskstats` when Shizuku is ready for 100% accurate ranking!
+            val needDiskStatsFallback = shizukuManager.getStatus() == ShizukuStatus.READY &&
+                (!result.hasFullStatsAccess || result.apps.size <= 5)
+
+            if (needDiskStatsFallback) {
+                val diskStatsApps = shizukuManager.loadAppRankingViaDiskStats(includeSystemApps = includeSystem)
+                if (diskStatsApps.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            appList = diskStatsApps,
+                            appRankingDiagnostic = null,
+                            appRankingHasFullStats = true,
+                            permissionHealth = appAnalyzer.getPermissionHealth(),
+                            isLoadingApps = false
+                        )
+                    }
+                    return@launch
+                }
+            }
+
             _uiState.update {
                 it.copy(
                     appList = result.apps,

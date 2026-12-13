@@ -8,4 +8,8 @@ interface IAndroidDataService {
     String listDirectory(String dirPath) = 2;
 
     long deletePath(String targetPath) = 3;
+
+    String trimAllAppCaches() = 4;
+
+    String getDiskStatsAppRanking() = 5;
 }

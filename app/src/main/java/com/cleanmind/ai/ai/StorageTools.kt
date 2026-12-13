@@ -739,6 +739,9 @@ class StorageTools(
         val out = JSONObject()
             .put("total_size", FormatUtils.formatBytes(result.totalBytes))
             .put("total_cache_size", FormatUtils.formatBytes(result.totalCacheBytes))
+            .put("bugreports_path", result.bugreportsPath)
+            .put("bugreports_size", FormatUtils.formatBytes(result.bugreportsBytes))
+            .put("bugreports_count", result.bugreportsCount)
             .put("uninstalled_residual_count", result.uninstalledResiduals.size)
             .put("packages", pkgArr)
             .put("large_files", largeArr)
@@ -762,23 +765,26 @@ class StorageTools(
             val riskStr = obj.optString("risk", "CAUTION").uppercase(Locale.US)
             val reason = obj.optString("reason", "AI 建议清理").trim()
 
-            val file = resolveSandboxedFile(rawPath)
+            val isBugreports = rawPath.trimEnd('/') == com.cleanmind.ai.shizuku.AndroidDataUserService.BUGREPORTS_ROOT
+            val file = if (isBugreports) File(rawPath) else resolveSandboxedFile(rawPath)
             if (file == null) {
                 skipped.add("$rawPath (路径无效)")
                 continue
             }
-            if (trashManager.isProtectedPath(file.absolutePath)) {
+            if (!isBugreports && trashManager.isProtectedPath(file.absolutePath)) {
                 skipped.add("$rawPath (受保护的核心目录)")
                 continue
             }
 
-            val isAndroidData = ShizukuManager.isRestrictedAndroidPath(file.absolutePath)
+            val isAndroidData = isBugreports || ShizukuManager.isRestrictedAndroidPath(file.absolutePath)
             if (!isAndroidData && !file.exists()) {
                 skipped.add("$rawPath (路径不存在)")
                 continue
             }
 
-            val size = if (isAndroidData) {
+            val size = if (isBugreports) {
+                androidData?.bugreportsBytes ?: 0L
+            } else if (isAndroidData) {
                 val matchedPkg = androidData?.packages?.firstOrNull { it.path == file.absolutePath }
                 val matchedClean = androidData?.packages?.flatMap { it.cleanableDirs }?.firstOrNull { it.path == file.absolutePath }
                 val matchedLarge = androidData?.largeFiles?.firstOrNull { it.path == file.absolutePath }

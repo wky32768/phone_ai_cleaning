@@ -82,6 +82,7 @@ fun AppsAndDeepScanScreen(
     onOpenShizukuApp: () -> Unit,
     onRequestShizukuPermission: () -> Unit,
     onScanAndroidData: () -> Unit,
+    onTrimAllCaches: () -> Unit,
     onBrowseAndroidDataDir: (String) -> Unit,
     onPickSafAndroidData: (String?) -> Unit,
     onDeleteSafItem: (Uri, String) -> Unit,
@@ -191,6 +192,22 @@ fun AppsAndDeepScanScreen(
                         Text(state.androidDataError, style = MaterialTheme.typography.labelSmall, color = DangerRed)
                     }
 
+                    if (state.shizukuStatus == ShizukuStatus.READY) {
+                        FilledTonalButton(
+                            onClick = onTrimAllCaches,
+                            enabled = !state.isTrimmingAllCaches,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (state.isTrimmingAllCaches) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text("正在清空全机所有 App 系统缓存...")
+                            } else {
+                                Text("⚡ 一键清空全机所有 App 缓存 (免 Root，不丢账号/聊天记录)")
+                            }
+                        }
+                    }
+
                     // Shizuku Android/data scan results!
                     val adResult = state.androidDataResult
                     if (adResult != null) {
@@ -198,11 +215,59 @@ fun AppsAndDeepScanScreen(
                         val residualCount = adResult.uninstalledResiduals.size
                         val residualBytes = adResult.uninstalledResiduals.sumOf { it.totalBytes }
                         Text(
-                            "Android/data 总计：${FormatUtils.formatBytes(adResult.totalBytes)} · 缓存/日志：${FormatUtils.formatBytes(adResult.totalCacheBytes)} · 已卸载残留：$residualCount 个",
+                            "Android/data 总计：${FormatUtils.formatBytes(adResult.totalBytes)} · 隐藏缓存/日志：${FormatUtils.formatBytes(adResult.totalCacheBytes)} · 已卸载残留：$residualCount 个",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
+
+                        if (adResult.bugreportsBytes > 0L) {
+                            val brMarked = adResult.bugreportsPath in queuedPaths
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onToggleCleanupItem(
+                                            CleanupItem(
+                                                path = adResult.bugreportsPath,
+                                                name = "系统隐藏 Bugreport 日志包 (${adResult.bugreportsCount} 个)",
+                                                sizeBytes = adResult.bugreportsBytes,
+                                                isDirectory = true,
+                                                risk = RiskLevel.SAFE,
+                                                reason = "系统遗留的崩溃抓取调试 zip 包，100% 纯垃圾，可直接清理",
+                                                source = CleanupSource.DASHBOARD
+                                            )
+                                        )
+                                    },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.2.dp, DangerRed),
+                                color = DangerRed.copy(alpha = if (brMarked) 0.14f else 0.06f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "发现系统隐藏 Bugreport 垃圾包 (${FormatUtils.formatBytes(adResult.bugreportsBytes)})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DangerRed
+                                        )
+                                        Text(
+                                            "共 ${adResult.bugreportsCount} 个系统调试日志包，普通清理软件看不到，点此标红删除",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        if (brMarked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = DangerRed
+                                    )
+                                }
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
